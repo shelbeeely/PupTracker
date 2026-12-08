@@ -1,0 +1,8 @@
+{
+  "name": "Pup Tracker",
+  "description": "Consent-first, local-first puppy-themed shared routine, check-in, reward, and positive reinforcement companion for solo use or paired partners over private encrypted LAN/relay sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
