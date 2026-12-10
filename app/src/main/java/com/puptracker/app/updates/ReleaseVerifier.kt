@@ -180,14 +180,67 @@ object ReleaseVerifier {
         }
     }
 
+    data class PackageMetadataCheck(
+        val expectedHex: String,
+        val checksumPassed: Boolean,
+        val signatureChecked: Boolean,
+        val signaturePassed: Boolean,
+        val errorSummary: String
+    )
+
+    fun verifyPackageMetadata(
+        actualShaHex: String,
+        expectedShaRaw: String,
+        manifest: ReleaseManifest?,
+        trustedPubKeyB64: String,
+        installedVersionCode: Long,
+        requireChecksum: Boolean
+    ): PackageMetadataCheck {
+        val expectedHex = extractSha256Hex(expectedShaRaw) ?: ""
+        val rawChecksumOk = if (expectedHex.isNotEmpty()) {
+            verifySha256(actualShaHex, expectedHex)
+        } else {
+            !requireChecksum
+        }
+        val manifestChecksumMatch = if (manifest != null) {
+            val androidArt = manifest.artifacts.firstOrNull { it.platform == TargetPlatform.ANDROID }
+            androidArt == null || verifySha256(actualShaHex, androidArt.sha256)
+        } else true
+        val effectiveChecksumOk = rawChecksumOk && manifestChecksumMatch
+
+        val sigChecked = trustedPubKeyB64.isNotBlank()
+        val sigOk = if (sigChecked) {
+            manifest != null &&
+                verifyManifestSignature(manifest.canonicalBytes, manifest.signatureB64, trustedPubKeyB64) &&
+                (manifest.versionCode <= 0 || manifest.versionCode.toLong() >= installedVersionCode)
+        } else {
+            true
+        }
+        val err = buildString {
+            if (!effectiveChecksumOk) append("SHA-256 checksum missing or mismatch. ")
+            if (sigChecked && !sigOk) append("Signed release manifest missing, rolled back, or invalid. ")
+        }.trim()
+        return PackageMetadataCheck(
+            expectedHex = expectedHex,
+            checksumPassed = effectiveChecksumOk,
+            signatureChecked = sigChecked,
+            signaturePassed = sigOk,
+            errorSummary = err
+        )
+    }
+
+    fun isAllowedVersionUpgrade(candidateVersionCode: Long, installedVersionCode: Long): Boolean =
+        candidateVersionCode >= installedVersionCode && candidateVersionCode > 0L
+
     /**
-     * Checks whether the APK at [apkFile] is validly packaged for Pup Tracker and signed by the same
-     * certificate fingerprint(s) as the currently installed app.
+     * Checks whether the APK at [apkFile] is validly packaged for Pup Tracker, does not downgrade the
+     * installed app version, and is signed by the same certificate fingerprint(s) as the installed app.
      */
     fun verifyApkMatchesInstalledApp(context: Context, apkFile: File): Pair<Boolean, String> {
         return try {
             val pm = context.packageManager
-            val installedCerts = getCertDigests(pm, context.packageName)
+            val installedInfo = getPackageInfoCompat(pm, context.packageName)
+            val installedCerts = extractCertDigests(installedInfo)
             if (installedCerts.isEmpty()) return false to "Could not read installed app signing certificate"
 
             @Suppress("DEPRECATION")
@@ -203,6 +256,12 @@ object ReleaseVerifier {
                 return false to "APK package (${archiveInfo.packageName}) does not match this app"
             }
 
+            val archiveVer = extractLongVersionCode(archiveInfo)
+            val installedVer = extractLongVersionCode(installedInfo)
+            if (!isAllowedVersionUpgrade(archiveVer, installedVer)) {
+                return false to "Blocked APK version downgrade ($archiveVer < $installedVer)"
+            }
+
             val apkCerts = extractCertDigests(archiveInfo)
             if (apkCerts.isEmpty()) return false to "APK has no signing certificate"
             val matches = apkCerts.any { it in installedCerts }
@@ -213,16 +272,23 @@ object ReleaseVerifier {
         }
     }
 
-    private fun getCertDigests(pm: PackageManager, packageName: String): Set<String> {
+    private fun extractLongVersionCode(info: android.content.pm.PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+
+    private fun getPackageInfoCompat(pm: PackageManager, packageName: String): android.content.pm.PackageInfo {
         @Suppress("DEPRECATION")
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val info = if (Build.VERSION.SDK_INT >= 33) {
+        return if (Build.VERSION.SDK_INT >= 33) {
             pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
         } else {
             @Suppress("DEPRECATION")
             pm.getPackageInfo(packageName, flags)
         }
-        return extractCertDigests(info)
     }
 
     private fun extractCertDigests(info: android.content.pm.PackageInfo): Set<String> {

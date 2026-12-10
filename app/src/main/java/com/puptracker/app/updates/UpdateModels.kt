@@ -92,6 +92,8 @@ data class UpdateConfig(
     val interval: UpdateInterval = UpdateInterval.DAILY,
     val signingPubKeyB64: String = "",
     val hasToken: Boolean = false,
+    val hasLocalTokenOverride: Boolean = false,
+    val bundledTokenPresent: Boolean = false,
     val lastCheckedAtMs: Long = 0L
 )
 

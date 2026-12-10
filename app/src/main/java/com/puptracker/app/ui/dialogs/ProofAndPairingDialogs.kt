@@ -110,7 +110,9 @@ fun ProofHandInDialog(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Box(contentAlignment = Alignment.Center) { Text("📸") }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = p.muted)
+                                }
                             }
                         }
                         IconButton(
@@ -504,17 +506,31 @@ fun PairingRemoteDialog(
 
         if (tab == 0) {
             if (sync.remoteInvite.isEmpty()) {
-                OutlinedTextField(
-                    value = customEndpoint,
-                    onValueChange = { customEndpoint = it },
-                    label = { Text("Optional host:port override") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                var showHostOverride by remember { mutableStateOf(sync.endpoint.isNotEmpty()) }
+                Text(
+                    "Creates an encrypted invite link. On IPv4 carrier-NAT networks without IPv6, QR Exchange works with zero setup.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.muted
                 )
                 Button(
-                    onClick = { errorMsg = vm.createRemoteInvite(customEndpoint.trim()) ?: "" },
+                    onClick = { errorMsg = vm.createRemoteInvite(if (showHostOverride) customEndpoint.trim() else "") ?: "" },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("create_remote_invite_button")
                 ) { Text("Create invite link") }
+                TextButton(
+                    onClick = { showHostOverride = !showHostOverride },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("toggle_remote_host_override_button")
+                ) {
+                    Text(if (showHostOverride) "Hide custom address" else "Advanced: custom host:port")
+                }
+                if (showHostOverride) {
+                    OutlinedTextField(
+                        value = customEndpoint,
+                        onValueChange = { customEndpoint = it },
+                        label = { Text("Optional host:port override") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             } else {
                 Surface(
                     shape = MaterialTheme.shapes.small,
@@ -661,21 +677,36 @@ fun ClipboardInviteDialog(
 ) {
     val p = LocalPupPalette.current
     val roleLabel = roleTitle(prompt.senderRole, roleNamesKey)
+    val title = when {
+        prompt.isQrLink -> "Pair via QR link?"
+        prompt.isReply -> "Connect partner reply?"
+        else -> "Pup Tracker invite detected"
+    }
+    val body = when {
+        prompt.isQrLink -> {
+            val who = prompt.senderName.ifEmpty { "a partner" }
+            val hint = if (prompt.peerHint.isNotEmpty()) " (Peer ${prompt.peerHint}…)" else ""
+            "Verify and pair with $who ($roleLabel)$hint from this link?"
+        }
+        prompt.isReply -> "Load pairing reply received from an external link and connect?"
+        else -> {
+            val who = prompt.senderName.ifEmpty { "a partner" }
+            val src = if (prompt.fromExternalIntent) "opened link" else "your clipboard"
+            "Join pairing invite from $who ($roleLabel) found in $src?"
+        }
+    }
     AlertDialog(
         onDismissRequest = { vm.dismissClipboardInvite() },
         containerColor = p.panel,
         titleContentColor = p.ink,
         textContentColor = p.muted,
-        title = { Text("Pup Tracker invite detected", fontWeight = FontWeight.Bold) },
-        text = {
-            val who = prompt.senderName.ifEmpty { "a partner" }
-            Text("Join pairing invite from $who ($roleLabel) found on your clipboard?")
-        },
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = { Text(body) },
         confirmButton = {
             Button(
                 onClick = { vm.acceptClipboardInvite() },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("accept_clipboard_invite")
-            ) { Text("Join invite") }
+            ) { Text(if (prompt.isQrLink) "Pair peer" else "Join invite") }
         },
         dismissButton = {
             OutlinedButton(

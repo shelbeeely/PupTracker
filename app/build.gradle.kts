@@ -1,7 +1,25 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+fun loadBundledSecret(name: String, defaultFallback: String = ""): String {
+    val envVal = System.getenv(name)?.trim()
+    if (!envVal.isNullOrEmpty() && !envVal.endsWith("_DEFAULT_VALUE")) return envVal
+    val envFile = rootProject.file(".env")
+    if (envFile.isFile) {
+        val props = Properties()
+        envFile.inputStream().use { props.load(it) }
+        val fileVal = props.getProperty(name)?.trim()
+        if (!fileVal.isNullOrEmpty() && !fileVal.endsWith("_DEFAULT_VALUE")) return fileVal
+    }
+    return defaultFallback
+}
+
+fun escapeBuildConfig(raw: String): String =
+    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "com.puptracker.app"
@@ -14,6 +32,11 @@ android {
         versionCode = 34
         versionName = "2.5.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "GITHUB_RELEASE_PAT", escapeBuildConfig(loadBundledSecret("GITHUB_RELEASE_PAT")))
+        buildConfigField("String", "GITHUB_RELEASE_REPO", escapeBuildConfig(loadBundledSecret("GITHUB_RELEASE_REPO")))
+        buildConfigField("String", "GITHUB_RELEASE_CHANNEL", escapeBuildConfig(loadBundledSecret("GITHUB_RELEASE_CHANNEL", "stable")))
+        buildConfigField("String", "GITHUB_SIGNING_PUBKEY", escapeBuildConfig(loadBundledSecret("GITHUB_SIGNING_PUBKEY")))
     }
 
     signingConfigs {

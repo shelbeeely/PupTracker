@@ -1,11 +1,11 @@
 package com.puptracker.app.mesh
 
+import com.puptracker.app.crdt.Base64Compat
 import com.puptracker.app.crdt.PeerIdentity
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -65,7 +65,7 @@ class CircuitRelayAndStoreForward(
             createdAtMs = nowMs,
             ttlExpiresAtMs = nowMs + ttlMs,
             hopsRemaining = maxHops,
-            encryptedPayloadB64 = Base64.getEncoder().withoutPadding().encodeToString(blob)
+            encryptedPayloadB64 = Base64Compat.encodeNoPad(blob)
         )
         return unsigned.copy(signatureB64 = identity.sign(unsigned.signableBytes()))
     }
@@ -78,7 +78,7 @@ class CircuitRelayAndStoreForward(
         if (envelope.recipientPeerId != identity.peerId) return null
         if (!envelope.isAuthentic(nowMs)) return null
         return try {
-            val blob = Base64.getDecoder().decode(envelope.encryptedPayloadB64)
+            val blob = Base64Compat.decode(envelope.encryptedPayloadB64)
             if (blob.size < 28) return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(

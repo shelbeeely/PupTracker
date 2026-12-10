@@ -104,7 +104,10 @@ data class ClipboardInvitePrompt(
     val rawText: String,
     val senderName: String,
     val senderRole: String,
-    val isReply: Boolean
+    val isReply: Boolean,
+    val isQrLink: Boolean = false,
+    val peerHint: String = "",
+    val fromExternalIntent: Boolean = false
 )
 
 data class PupUiState(
@@ -120,6 +123,7 @@ data class PupUiState(
     val playingAudioId: String? = null,
     val fullScreenPhotoId: String? = null,
     val relayCheckFeedback: String = "",
+    val communityRelayFeedback: String = "",
     val clipboardInvite: ClipboardInvitePrompt? = null,
     val exactAlarmSupported: Boolean = true,
     val exactAlarmsGranted: Boolean = true
@@ -139,6 +143,8 @@ sealed interface UiOneShot {
     data object ImportUpdatePackage : UiOneShot
     data class ExportVerifiedApk(val suggestedName: String) : UiOneShot
     data class OpenExternalUrl(val url: String) : UiOneShot
+    data object RequestUnknownSourcesPermission : UiOneShot
+    data class PromptInstallApk(val intent: android.content.Intent) : UiOneShot
 }
 
 fun roleDisplayLabels(roleNamesKey: String): Pair<String, String> =

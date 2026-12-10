@@ -55,23 +55,51 @@ fun UpdatesManagerDialog(
             modifier = Modifier.fillMaxWidth().testTag("github_repo_input")
         )
 
+        if (cfg.bundledTokenPresent) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = p.panelElevated,
+                border = BorderStroke(1.dp, p.mint.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth().testTag("bundled_pat_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = "Bundled token active", tint = p.mint, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Bundled build-time GitHub PAT active (no manual token needed).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.ink
+                    )
+                }
+            }
+        }
+
         OutlinedTextField(
             value = tokenDraft,
             onValueChange = { tokenDraft = it },
             label = {
-                Text(if (cfg.hasToken) "Fine-grained token stored in Keystore (leave blank to keep)" else "GitHub Fine-Grained PAT (Contents: Read-only)")
+                Text(
+                    when {
+                        cfg.hasLocalTokenOverride -> "Local token override in Keystore (leave blank to keep)"
+                        cfg.bundledTokenPresent -> "Optional local token override (leave blank for bundled)"
+                        else -> "GitHub Fine-Grained PAT (Contents: Read-only)"
+                    }
+                )
             },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("github_token_input")
         )
 
-        if (cfg.hasToken) {
+        if (cfg.hasLocalTokenOverride) {
             TextButton(
                 onClick = { vm.clearGitHubToken() },
                 modifier = Modifier.align(Alignment.End).defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Clear stored token", color = p.danger)
+                Text("Clear local token override", color = p.danger)
             }
         }
 
@@ -189,7 +217,7 @@ fun UpdatesManagerDialog(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Download & Verify")
+                            Text("Download & Install")
                         }
                         OutlinedButton(
                             onClick = { vm.openGitHubReleaseInBrowser() },
@@ -211,7 +239,7 @@ fun UpdatesManagerDialog(
                 border = BorderStroke(1.dp, if (ver.allVerified) p.mint else p.danger),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         if (ver.allVerified) "Verification Passed" else "Verification Blocked",
                         style = MaterialTheme.typography.titleSmall,
@@ -225,6 +253,14 @@ fun UpdatesManagerDialog(
                     Text("• APK Signing Cert: ${if (ver.packageCertPassed) "Matches installed app" else "Mismatch"}", style = MaterialTheme.typography.labelSmall, color = p.ink)
                     if (ver.allVerified) {
                         Button(
+                            onClick = { vm.installVerifiedUpdateApk() },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("install_verified_apk_button")
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Install update")
+                        }
+                        OutlinedButton(
                             onClick = { vm.exportVerifiedUpdateApk() },
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("save_verified_apk_button")
                         ) {

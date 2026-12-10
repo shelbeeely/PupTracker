@@ -266,9 +266,18 @@ fun MeshDiagnosticsDialog(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Active transport: ${diag.activeTransport.label}", style = MaterialTheme.typography.titleSmall, color = p.mint, fontWeight = FontWeight.Bold)
                 Text("PeerId: ${diag.localPeerId.take(28)}…", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = p.ink)
-                Text("NAT: ${diag.natStatus.label}${if (diag.externalEndpoint.isNotEmpty()) " (${diag.externalEndpoint})" else ""}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                Text("NAT: ${diag.natStatus.label} • IPv6: ${diag.ipv6AddressesCount}${if (diag.externalEndpoint.isNotEmpty()) " (${diag.externalEndpoint})" else ""}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                val poolLine = when {
+                    !diag.autoCommunityFallbackEnabled -> "Community Pool: Disabled (local/P2P only)"
+                    diag.communityLatencyMs > 0L -> "Community Pool: ${diag.communityReachableCount}/${diag.communityRelays.size} wss:// relays (${diag.communityLatencyMs} ms)"
+                    else -> "Community Pool: ${diag.communityRelays.size} outbound wss:// relays ready"
+                }
+                Text(poolLine, style = MaterialTheme.typography.bodySmall, color = if (diag.communityReachableCount > 0) p.mint else p.muted)
                 Text("Kademlia DHT: ${diag.dhtRoutingCount} routing peers • ${diag.dhtRecordsCount} signed records", style = MaterialTheme.typography.bodySmall, color = p.muted)
                 Text("Signed Ledger: ${diag.ledgerStats.totalOps} ops • ${diag.ledgerStats.confirmedAckCount} ACKs • pauses=${diag.ledgerStats.activePauseCount}, withdrawals=${diag.ledgerStats.withdrawnConsentCount}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                if (ui.communityRelayFeedback.isNotEmpty()) {
+                    Text(ui.communityRelayFeedback, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = p.mint)
+                }
             }
         }
 
@@ -279,7 +288,15 @@ fun MeshDiagnosticsDialog(
             ) {
                 Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Probe NAT & Sync")
+                Text("Probe & Sync")
+            }
+            OutlinedButton(
+                onClick = { vm.testCommunityRelays() },
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("test_community_relays_dialog_button")
+            ) {
+                Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Test Relays")
             }
         }
 
@@ -290,14 +307,21 @@ fun MeshDiagnosticsDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Automatic Internet Fallback", style = MaterialTheme.typography.bodyMedium, color = p.ink)
+                        Text("Zero-config outbound wss:// relays for dual carrier NATs", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                    }
+                    Switch(checked = diag.autoCommunityFallbackEnabled, onCheckedChange = { vm.setAutoCommunityFallback(it) }, modifier = Modifier.testTag("community_fallback_switch"))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("Encrypted Store & Forward", style = MaterialTheme.typography.bodyMedium, color = p.ink)
                         Text("Buffer encrypted ops for offline peers (${diag.storeForwardQueuedCount} queued)", style = MaterialTheme.typography.bodySmall, color = p.muted)
                     }
                     Switch(checked = diag.storeForwardEnabled, onCheckedChange = { vm.setMeshStoreForward(it) }, modifier = Modifier.testTag("store_forward_switch"))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("Opt-in Relay Helper", style = MaterialTheme.typography.bodyMedium, color = p.ink)
                         Text("Forward zero-knowledge envelopes when permitted (${diag.storeForwardForwardedCount} forwarded)", style = MaterialTheme.typography.bodySmall, color = p.muted)

@@ -157,7 +157,7 @@ fun LetterReaderDialog(
     val p = LocalPupPalette.current
     val from = if (letter.by == state.deviceId) "You" else PupCore.memberNameOf(state, letter.by)
     FormDialogCard(
-        title = letter.title.ifEmpty { "💌 Sealed letter" },
+        title = letter.title.ifEmpty { "Sealed letter" },
         onDismiss = onDismiss
     ) {
         Text(

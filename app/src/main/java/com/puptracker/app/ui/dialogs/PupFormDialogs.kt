@@ -11,6 +11,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +67,7 @@ internal fun FormDialogCard(
                         Icon(Icons.Rounded.Close, contentDescription = "Close dialog", tint = p.muted)
                     }
                 }
+                HorizontalDivider(color = p.line)
                 content()
             }
         }
@@ -409,7 +412,8 @@ fun RoutineEditorDialog(
                             onClick = {
                                 steps = steps.toMutableList().also { it[idx] = st.copy(photos = if (st.photos > 0) 0 else 1) }
                             },
-                            label = { Text("📸 Photo proof") },
+                            leadingIcon = { Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Photo proof") },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                         FilterChip(
@@ -417,7 +421,8 @@ fun RoutineEditorDialog(
                             onClick = {
                                 steps = steps.toMutableList().also { it[idx] = st.copy(voice = !st.voice) }
                             },
-                            label = { Text("🎙️ Voice") },
+                            leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Voice") },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }

@@ -19,19 +19,43 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.puptracker.app.R
 
-val NunitoFont = FontFamily(
-    Font(R.font.nunito, FontWeight.Normal),
-    Font(R.font.nunito, FontWeight.SemiBold),
-    Font(R.font.nunito, FontWeight.Bold),
-    Font(R.font.nunito, FontWeight.ExtraBold)
-)
-
 val PlusJakartaFont = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Normal),
     Font(R.font.plus_jakarta_sans, FontWeight.Medium),
     Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
     Font(R.font.plus_jakarta_sans, FontWeight.Bold)
 )
+
+val JetBrainsMonoFont = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono, FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono, FontWeight.Bold)
+)
+
+object PupType {
+    val monoLarge = TextStyle(
+        fontFamily = JetBrainsMonoFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
+        fontFeatureSettings = "tnum"
+    )
+    val monoMedium = TextStyle(
+        fontFamily = JetBrainsMonoFont,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum"
+    )
+    val monoSmall = TextStyle(
+        fontFamily = JetBrainsMonoFont,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontFeatureSettings = "tnum"
+    )
+}
 
 @Immutable
 data class PupPalette(
@@ -46,80 +70,80 @@ data class PupPalette(
     val accent: Color,
     val accentDeep: Color,
     val accentInk: Color,
-    val mint: Color = Color(0xFFA9E8C2),
-    val gold: Color = Color(0xFFF3D18A),
-    val danger: Color = Color(0xFFFFC0C6),
-    val checkinGreen: Color = Color(0xFF43C57E),
-    val checkinYellow: Color = Color(0xFFE4B44B),
-    val checkinRed: Color = Color(0xFFEC5B6F)
+    val mint: Color = Color(0xFF8CD8B0),
+    val gold: Color = Color(0xFFE3BC73),
+    val danger: Color = Color(0xFFE9949E),
+    val checkinGreen: Color = Color(0xFF47B87A),
+    val checkinYellow: Color = Color(0xFFD9A94E),
+    val checkinRed: Color = Color(0xFFD95B6D)
 )
 
 val LocalPupPalette = staticCompositionLocalOf { paletteFor("berry") }
 
 fun paletteFor(themeKey: String): PupPalette = when (themeKey) {
     "lilac" -> PupPalette(
-        bgTop = Color(0xFF282144),
-        bgBottom = Color(0xFF151224),
-        panel = Color(0xFF211C38),
-        panelElevated = Color(0xFF2C2547),
-        ink = Color(0xFFF4F1FF),
-        muted = Color(0xFFB9B2D9),
-        line = Color(0xFF3E3563),
-        fieldLine = Color(0xFF7B6EA8),
-        accent = Color(0xFFC9B5FF),
-        accentDeep = Color(0xFF9D86E8),
-        accentInk = Color(0xFF1D1533)
+        bgTop = Color(0xFF12131B),
+        bgBottom = Color(0xFF12131B),
+        panel = Color(0xFF1A1C27),
+        panelElevated = Color(0xFF222533),
+        ink = Color(0xFFEEEFF6),
+        muted = Color(0xFF9C9FB3),
+        line = Color(0xFF2D3144),
+        fieldLine = Color(0xFF4D5370),
+        accent = Color(0xFFB5A6F0),
+        accentDeep = Color(0xFF8C7BD4),
+        accentInk = Color(0xFF161326)
     )
     "mint" -> PupPalette(
-        bgTop = Color(0xFF172D28),
-        bgBottom = Color(0xFF101C19),
-        panel = Color(0xFF172924),
-        panelElevated = Color(0xFF203831),
-        ink = Color(0xFFEEFFF8),
-        muted = Color(0xFFA8C9BE),
-        line = Color(0xFF2E4D44),
-        fieldLine = Color(0xFF5D8F81),
-        accent = Color(0xFFA9E8C2),
-        accentDeep = Color(0xFF6FC79A),
-        accentInk = Color(0xFF10261B)
+        bgTop = Color(0xFF0F1614),
+        bgBottom = Color(0xFF0F1614),
+        panel = Color(0xFF16201D),
+        panelElevated = Color(0xFF1E2B27),
+        ink = Color(0xFFECF6F2),
+        muted = Color(0xFF93AEA4),
+        line = Color(0xFF283A34),
+        fieldLine = Color(0xFF47665B),
+        accent = Color(0xFF8CD8B0),
+        accentDeep = Color(0xFF60B58B),
+        accentInk = Color(0xFF0E2118)
     )
     "honey" -> PupPalette(
-        bgTop = Color(0xFF312516),
-        bgBottom = Color(0xFF1B150E),
-        panel = Color(0xFF261E14),
-        panelElevated = Color(0xFF34291B),
-        ink = Color(0xFFFFF8EC),
-        muted = Color(0xFFD1BE9E),
-        line = Color(0xFF4C3C28),
-        fieldLine = Color(0xFF927855),
-        accent = Color(0xFFF3D18A),
-        accentDeep = Color(0xFFE0AC53),
-        accentInk = Color(0xFF2D2210)
+        bgTop = Color(0xFF16120D),
+        bgBottom = Color(0xFF16120D),
+        panel = Color(0xFF201A13),
+        panelElevated = Color(0xFF2A2218),
+        ink = Color(0xFFF6F1E8),
+        muted = Color(0xFFB3A38E),
+        line = Color(0xFF392E22),
+        fieldLine = Color(0xFF66533D),
+        accent = Color(0xFFE3BC73),
+        accentDeep = Color(0xFFC79B4B),
+        accentInk = Color(0xFF261C0C)
     )
     else -> PupPalette(
-        bgTop = Color(0xFF34213F),
-        bgBottom = Color(0xFF17111F),
-        panel = Color(0xFF251B30),
-        panelElevated = Color(0xFF30213D),
-        ink = Color(0xFFF7EFFF),
-        muted = Color(0xFFC4B4D1),
-        line = Color(0xFF493653),
-        fieldLine = Color(0xFF86709A),
-        accent = Color(0xFFE6A4EF),
-        accentDeep = Color(0xFFC987DF),
-        accentInk = Color(0xFF28172F)
+        bgTop = Color(0xFF151218),
+        bgBottom = Color(0xFF151218),
+        panel = Color(0xFF1E1923),
+        panelElevated = Color(0xFF27212E),
+        ink = Color(0xFFF3EFF6),
+        muted = Color(0xFFA69DB0),
+        line = Color(0xFF352C3E),
+        fieldLine = Color(0xFF5D4E6B),
+        accent = Color(0xFFD89CE2),
+        accentDeep = Color(0xFFB478BE),
+        accentInk = Color(0xFF241428)
     )
 }
 
 fun collarColor(collar: String): Color = when (collar) {
-    "purple" -> Color(0xFFC49EFF)
-    "mint" -> Color(0xFF8CE2B2)
-    "gold" -> Color(0xFFF4CA70)
-    "blue" -> Color(0xFF8ABCF9)
-    "red" -> Color(0xFFF47B8C)
-    "black" -> Color(0xFF494258)
-    "silver" -> Color(0xFFC9CDD8)
-    else -> Color(0xFFF39AC9) // pink
+    "purple" -> Color(0xFFB496EA)
+    "mint" -> Color(0xFF7FD0A5)
+    "gold" -> Color(0xFFE0B866)
+    "blue" -> Color(0xFF7EB0EC)
+    "red" -> Color(0xFFE27484)
+    "black" -> Color(0xFF454050)
+    "silver" -> Color(0xFFBFC4CF)
+    else -> Color(0xFFE091BA) // pink
 }
 
 fun checkinColor(colorKey: String, p: PupPalette): Color = when (colorKey) {
@@ -135,11 +159,11 @@ private fun colorSchemeFrom(p: PupPalette): ColorScheme = darkColorScheme(
     primaryContainer = p.panelElevated,
     onPrimaryContainer = p.ink,
     secondary = p.mint,
-    onSecondary = Color(0xFF10261B),
+    onSecondary = Color(0xFF0E2118),
     secondaryContainer = p.panelElevated,
     onSecondaryContainer = p.ink,
     tertiary = p.gold,
-    onTertiary = Color(0xFF2D2210),
+    onTertiary = Color(0xFF261C0C),
     background = p.bgBottom,
     onBackground = p.ink,
     surface = p.panel,
@@ -149,31 +173,31 @@ private fun colorSchemeFrom(p: PupPalette): ColorScheme = darkColorScheme(
     outline = p.fieldLine,
     outlineVariant = p.line,
     error = p.danger,
-    onError = Color(0xFF390B15),
-    errorContainer = Color(0xFF4D1E2A),
-    onErrorContainer = Color(0xFFFFD9DE)
+    onError = Color(0xFF360D16),
+    errorContainer = Color(0xFF451D27),
+    onErrorContainer = Color(0xFFFFD8DE)
 )
 
 private val PupTypography = Typography(
-    headlineLarge = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 32.sp),
-    headlineMedium = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp),
-    headlineSmall = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp),
-    titleLarge = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp),
-    titleMedium = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 22.sp),
-    titleSmall = TextStyle(fontFamily = NunitoFont, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
-    bodyLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+    headlineLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp),
+    headlineMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp, letterSpacing = (-0.2).sp),
+    headlineSmall = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.1).sp),
+    titleLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+    titleMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
+    titleSmall = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 19.sp),
+    bodyLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 21.sp),
+    bodyMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 19.sp),
     bodySmall = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 17.sp),
-    labelLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp),
-    labelMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp),
+    labelMedium = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
     labelSmall = TextStyle(fontFamily = PlusJakartaFont, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp)
 )
 
 private val PupShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(10.dp),
+    extraLarge = RoundedCornerShape(14.dp)
 )
 
 @Composable

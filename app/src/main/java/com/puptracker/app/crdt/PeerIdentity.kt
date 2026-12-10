@@ -16,7 +16,6 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
@@ -39,14 +38,14 @@ class PeerIdentity private constructor(
     val publicKey: PublicKey get() = keyPair.public
     val privateKey: PrivateKey get() = keyPair.private
     val publicKeyBytes: ByteArray get() = keyPair.public.encoded
-    val publicKeyB64: String = Base64.getEncoder().withoutPadding().encodeToString(keyPair.public.encoded)
+    val publicKeyB64: String = Base64Compat.encodeNoPad(keyPair.public.encoded)
     val peerId: String = derivePeerId(keyPair.public.encoded)
 
     fun sign(payload: ByteArray): String {
         val sig = Signature.getInstance("SHA256withECDSA")
         sig.initSign(privateKey)
         sig.update(payload)
-        return Base64.getEncoder().withoutPadding().encodeToString(sig.sign())
+        return Base64Compat.encodeNoPad(sig.sign())
     }
 
     fun deriveSharedSecret(remotePublicKeyB64: String, saltContext: String = "puptracker-p2p-v1"): ByteArray {
@@ -77,7 +76,7 @@ class PeerIdentity private constructor(
     }
 
     fun exportPrivateKeyPkcs8B64(): String =
-        Base64.getEncoder().withoutPadding().encodeToString(privateKey.encoded)
+        Base64Compat.encodeNoPad(privateKey.encoded)
 
     companion object {
         private const val KEYSTORE_ALIAS = "puptracker_peer_identity_wrap_v1"
@@ -126,15 +125,15 @@ class PeerIdentity private constructor(
 
         fun fromEncoded(publicKeyB64: String, privateKeyPkcs8B64: String): PeerIdentity {
             val kf = KeyFactory.getInstance("EC")
-            val pub = kf.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyB64)))
-            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(privateKeyPkcs8B64)))
+            val pub = kf.generatePublic(X509EncodedKeySpec(Base64Compat.decode(publicKeyB64)))
+            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(Base64Compat.decode(privateKeyPkcs8B64)))
             return PeerIdentity(KeyPair(pub, priv))
         }
 
         fun decodePublicKey(publicKeyB64: String): PublicKey? {
             if (publicKeyB64.isBlank()) return null
             return try {
-                val raw = Base64.getDecoder().decode(publicKeyB64.trim())
+                val raw = Base64Compat.decode(publicKeyB64.trim())
                 KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(raw))
             } catch (_: Exception) {
                 null
@@ -145,7 +144,7 @@ class PeerIdentity private constructor(
             if (signatureB64.isBlank()) return false
             val pub = decodePublicKey(publicKeyB64) ?: return false
             return try {
-                val sigBytes = Base64.getDecoder().decode(signatureB64.trim())
+                val sigBytes = Base64Compat.decode(signatureB64.trim())
                 val sig = Signature.getInstance("SHA256withECDSA")
                 sig.initVerify(pub)
                 sig.update(payload)
@@ -258,7 +257,7 @@ class PeerIdentity private constructor(
                 blob[0] = iv.size.toByte()
                 System.arraycopy(iv, 0, blob, 1, iv.size)
                 System.arraycopy(ct, 0, blob, 1 + iv.size, ct.size)
-                Base64.getEncoder().withoutPadding().encodeToString(blob)
+                Base64Compat.encodeNoPad(blob)
             } catch (_: Exception) {
                 null
             }
@@ -267,7 +266,7 @@ class PeerIdentity private constructor(
         private fun tryUnwrapStored(pubB64: String, wrappedB64: String): PeerIdentity? {
             val key = getOrCreateKeystoreSecret() ?: return null
             return try {
-                val blob = Base64.getDecoder().decode(wrappedB64)
+                val blob = Base64Compat.decode(wrappedB64)
                 if (blob.size < 14) return null
                 val ivLen = blob[0].toInt() and 0xFF
                 if (ivLen !in 12..16 || blob.size <= 1 + ivLen + 16) return null
@@ -278,7 +277,7 @@ class PeerIdentity private constructor(
                     GCMParameterSpec(128, blob, 1, ivLen)
                 )
                 val pkcs8 = cipher.doFinal(blob, 1 + ivLen, blob.size - 1 - ivLen)
-                val privB64 = Base64.getEncoder().withoutPadding().encodeToString(pkcs8)
+                val privB64 = Base64Compat.encodeNoPad(pkcs8)
                 fromEncoded(pubB64, privB64).also { pkcs8.fill(0) }
             } catch (_: Exception) {
                 null

@@ -12,6 +12,8 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
+import com.puptracker.app.core.CoreHelpers
+import com.puptracker.app.core.PupConstants
 import com.puptracker.app.crdt.PeerIdentity
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -97,6 +99,9 @@ object QrKeyExchange {
         enforceReplayProtection: Boolean = true
     ): ParseResult {
         val trimmed = raw.trim()
+        if (trimmed.length > MAX_URI_LENGTH) {
+            return ParseResult.Invalid("QR pairing link is too large")
+        }
         val prefix = "$SCHEME://$HOST?"
         if (!trimmed.startsWith(prefix)) {
             return ParseResult.Invalid("Not a Pup Tracker QR pairing link")
@@ -104,6 +109,7 @@ object QrKeyExchange {
         val query = trimmed.substring(prefix.length)
         val params = LinkedHashMap<String, String>()
         for (pair in query.split('&')) {
+            if (params.size > 16) return ParseResult.Invalid("Malformed QR parameters")
             val eq = pair.indexOf('=')
             if (eq > 0) {
                 val k = dec(pair.substring(0, eq))
@@ -113,9 +119,13 @@ object QrKeyExchange {
         }
         val peerId = params["peer"] ?: return ParseResult.Invalid("Missing peerId")
         val deviceId = params["dev"] ?: return ParseResult.Invalid("Missing deviceId")
+        if (!PupConstants.ID_RE.matches(deviceId)) {
+            return ParseResult.Invalid("Invalid deviceId in QR invite")
+        }
         val pubB64 = params["pub"] ?: return ParseResult.Invalid("Missing public key")
-        val name = params["name"] ?: "Partner"
-        val role = params["role"] ?: "solo"
+        val rawName = params["name"] ?: "Partner"
+        val rawRole = params["role"] ?: "solo"
+        val role = if (rawRole in PupConstants.ROLES) rawRole else return ParseResult.Invalid("Invalid role in QR invite")
         val addrsJoined = params["addrs"] ?: ""
         val nonce = params["nonce"] ?: return ParseResult.Invalid("Missing nonce")
         val exp = params["exp"]?.toLongOrNull() ?: return ParseResult.Invalid("Missing expiry")
@@ -126,7 +136,7 @@ object QrKeyExchange {
             ?: return ParseResult.Invalid("Invalid peer public key")
         if (derivedPeer != peerId) return ParseResult.Invalid("PeerId does not match public key")
 
-        val canonical = canonicalString(peerId, deviceId, pubB64, name, role, addrsJoined, nonce, exp)
+        val canonical = canonicalString(peerId, deviceId, pubB64, rawName, rawRole, addrsJoined, nonce, exp)
         if (!PeerIdentity.verify(pubB64, canonical.toByteArray(StandardCharsets.UTF_8), sig)) {
             return ParseResult.Invalid("Invalid cryptographic QR signature")
         }
@@ -141,13 +151,18 @@ object QrKeyExchange {
                 }
             }
         }
-        val addrs = addrsJoined.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val safeName = CoreHelpers.cleanText(rawName, 32).ifEmpty { "Partner" }
+        val addrs = addrsJoined.split(',')
+            .map { it.trim() }
+            .filter { it.startsWith("/") && it.length <= 200 && !it.any { c -> c.code < 0x20 } }
+            .distinct()
+            .take(6)
         return ParseResult.Valid(
             VerifiedQrInvite(
                 peerId = peerId,
                 deviceId = deviceId,
                 pubKeyB64 = pubB64,
-                name = name,
+                name = safeName,
                 role = role,
                 addrs = addrs,
                 nonce = nonce,
@@ -156,6 +171,8 @@ object QrKeyExchange {
             )
         )
     }
+
+    private const val MAX_URI_LENGTH = 4096
 
     fun generateQrBitmap(content: String, sizePx: Int = 640): Bitmap? {
         if (content.isBlank()) return null

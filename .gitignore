@@ -1,0 +1,13 @@
+# Environment secrets (injected via AI Studio Secrets panel or local .env; never commit real tokens)
+.env
+keystore.properties
+
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+.build-outputs/
+captures/
+local.properties
+.idea/
+*.iml

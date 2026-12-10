@@ -53,12 +53,15 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
     private val _playingAudioId = MutableStateFlow<String?>(null)
     private val _fullScreenPhotoId = MutableStateFlow<String?>(null)
     private val _relayFeedback = MutableStateFlow("")
+    private val _communityRelayFeedback = MutableStateFlow("")
     private val _clipboardInvite = MutableStateFlow<ClipboardInvitePrompt?>(null)
     private val _effects = MutableSharedFlow<UiOneShot>(extraBufferCapacity = 32)
     val effects: SharedFlow<UiOneShot> = _effects.asSharedFlow()
 
     private var recordTickerJob: Job? = null
     private var lastIgnoredClipboard = ""
+    @Volatile
+    private var pendingInstallAfterUnknownSources = false
 
     private val localOverlay = combine(
         _dialog,
@@ -66,6 +69,7 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
         _playingAudioId,
         _fullScreenPhotoId,
         _relayFeedback,
+        _communityRelayFeedback,
         _clipboardInvite
     ) { arr ->
         @Suppress("UNCHECKED_CAST")
@@ -75,7 +79,8 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
             arr[2] as String?,
             arr[3] as String?,
             arr[4] as String,
-            arr[5] as ClipboardInvitePrompt?
+            arr[5] as String,
+            arr[6] as ClipboardInvitePrompt?
         )
     }
 
@@ -85,6 +90,7 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
         val playingAudioId: String?,
         val fullPhotoId: String?,
         val relayFeedback: String,
+        val communityRelayFeedback: String,
         val clipboardInvite: ClipboardInvitePrompt?
     )
 
@@ -107,6 +113,7 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
             playingAudioId = ov.playingAudioId,
             fullScreenPhotoId = ov.fullPhotoId,
             relayCheckFeedback = ov.relayFeedback,
+            communityRelayFeedback = ov.communityRelayFeedback,
             clipboardInvite = ov.clipboardInvite,
             exactAlarmSupported = Build.VERSION.SDK_INT >= 31,
             exactAlarmsGranted = ReminderScheduler.canUseExactAlarms(app)
@@ -673,10 +680,16 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Sync & Pairing ----
 
     fun syncNowWithAll() {
-        val peers = lanSync.peers()
-        if (peers.isEmpty()) _effects.tryEmit(UiOneShot.Toast("No paired partner yet."))
-        else {
+        val st = repo.snapshot.value.state
+        val peers = (lanSync.peers() + repo.snapshot.value.book.order).distinct()
+        if (peers.isEmpty()) {
+            _effects.tryEmit(UiOneShot.Toast("No paired partner yet."))
+        } else {
             repo.syncPeersAsync(peers)
+            mesh.syncMeshNow(st.deviceId, st.profile.name, st.profile.role)
+            viewModelScope.launch(Dispatchers.IO) {
+                lanSync.pollCommunityNow()
+            }
             _effects.tryEmit(UiOneShot.Toast("Syncing…"))
         }
     }
@@ -794,30 +807,59 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
         if (raw.isEmpty()) return
         if (raw.startsWith("${QrKeyExchange.SCHEME}://${QrKeyExchange.HOST}?")) {
             if (fromIntent) {
-                val out = acceptSignedQrPayload(raw)
-                if (!out.ok && out.error.isNotEmpty()) _effects.tryEmit(UiOneShot.Toast(out.error))
+                when (val parsed = QrKeyExchange.parseAndVerifyUri(raw, enforceReplayProtection = false)) {
+                    is QrKeyExchange.ParseResult.Invalid -> {
+                        if (parsed.reason.isNotEmpty()) _effects.tryEmit(UiOneShot.Toast(parsed.reason))
+                    }
+                    is QrKeyExchange.ParseResult.Valid -> {
+                        val inv = parsed.invite
+                        if (inv.peerId == mesh.identity.peerId) {
+                            _effects.tryEmit(UiOneShot.Toast("That is your own QR code"))
+                            return
+                        }
+                        _clipboardInvite.value = ClipboardInvitePrompt(
+                            rawText = raw,
+                            senderName = inv.name,
+                            senderRole = inv.role,
+                            isReply = false,
+                            isQrLink = true,
+                            peerHint = inv.peerId.take(16),
+                            fromExternalIntent = true
+                        )
+                    }
+                }
             }
             return
         }
         if (!fromIntent && raw == lastIgnoredClipboard) return
         if (lanSync.isOwnInvite(raw)) return
         if (lanSync.isReplyToMyInvite(raw)) {
-            val err = lanSync.useInviteReply(raw)
-            if (err.isEmpty()) {
-                _effects.tryEmit(UiOneShot.Toast("Reply loaded — connecting to partner…"))
-                _dialog.value = PupDialog.PairingRemote
-                repo.refreshStatus()
+            if (fromIntent) {
+                _clipboardInvite.value = ClipboardInvitePrompt(
+                    rawText = raw,
+                    senderName = "Partner",
+                    senderRole = "solo",
+                    isReply = true,
+                    fromExternalIntent = true
+                )
+            } else {
+                val err = lanSync.useInviteReply(raw)
+                if (err.isEmpty()) {
+                    _effects.tryEmit(UiOneShot.Toast("Reply loaded — connecting to partner…"))
+                    _dialog.value = PupDialog.PairingRemote
+                    repo.refreshStatus()
+                }
             }
             return
         }
         val hints = SyncMerge.inviteHints(raw) ?: return
-        if (fromIntent) {
-            val err = joinRemoteInvite(raw)
-            if (err.isNotEmpty()) _effects.tryEmit(UiOneShot.Toast(err))
-            else openDialog(PupDialog.PairingRemote)
-        } else {
-            _clipboardInvite.value = ClipboardInvitePrompt(raw, hints.name, hints.role, false)
-        }
+        _clipboardInvite.value = ClipboardInvitePrompt(
+            rawText = raw,
+            senderName = hints.name,
+            senderRole = hints.role,
+            isReply = false,
+            fromExternalIntent = fromIntent
+        )
     }
 
     // ---- Decentralized Mesh & Signed QR Key Exchange ----
@@ -876,8 +918,55 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
         mesh.startMesh(st.deviceId, st.profile.name, st.profile.role)
     }
 
-    fun setMeshRelayHelper(enabled: Boolean) = mesh.setRelayHelperEnabled(enabled)
-    fun setMeshStoreForward(enabled: Boolean) = mesh.setStoreForwardEnabled(enabled)
+    fun setMeshRelayHelper(enabled: Boolean) {
+        mesh.setRelayHelperEnabled(enabled)
+        val st = repo.snapshot.value.state
+        mesh.publishSelfRecord(st.deviceId, st.profile.name, st.profile.role)
+    }
+
+    fun setMeshStoreForward(enabled: Boolean) {
+        mesh.setStoreForwardEnabled(enabled)
+        val st = repo.snapshot.value.state
+        mesh.publishSelfRecord(st.deviceId, st.profile.name, st.profile.role)
+    }
+
+    fun setAutoCommunityFallback(enabled: Boolean) {
+        mesh.setAutoCommunityFallbackEnabled(enabled)
+        val st = repo.snapshot.value.state
+        mesh.publishSelfRecord(st.deviceId, st.profile.name, st.profile.role)
+        repo.refreshStatus()
+        if (!enabled) {
+            _effects.tryEmit(UiOneShot.Toast("Automatic internet fallback disabled — local & direct P2P only"))
+        }
+    }
+
+    fun setCommunityRelays(rawText: String): String {
+        val err = mesh.setCommunityRelays(rawText)
+        if (err.isEmpty()) {
+            _communityRelayFeedback.value = "Saved ${mesh.communityRelays.relays.size} wss:// fallback relays."
+        }
+        return err
+    }
+
+    fun resetCommunityRelays() {
+        mesh.resetCommunityRelays()
+        _communityRelayFeedback.value = "Restored ${mesh.communityRelays.relays.size} default decentralized relays."
+    }
+
+    fun testCommunityRelays() {
+        _communityRelayFeedback.value = "Probing outbound wss:// relays…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val probes = mesh.probeCommunityRelays()
+            val ok = probes.filter { it.ok }
+            val bestMs = ok.minOfOrNull { it.rttMs }
+            _communityRelayFeedback.value = if (ok.isNotEmpty()) {
+                "${ok.size}/${probes.size} relays reachable (${bestMs} ms)"
+            } else {
+                val firstErr = probes.firstOrNull { it.error.isNotEmpty() }?.error ?: "unreachable"
+                "0/${probes.size} relays reachable ($firstErr)"
+            }
+        }
+    }
 
     // ---- Private GitHub Updates ----
 
@@ -894,9 +983,40 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearGitHubToken() = updateManager.clearSavedToken()
     fun checkForGitHubUpdates() = updateManager.checkForUpdates()
-    fun downloadLatestGitHubUpdate() = updateManager.downloadAndVerifyLatest()
+    fun downloadLatestGitHubUpdate() = updateManager.downloadAndVerifyLatest {
+        installVerifiedUpdateApk()
+    }
     fun requestImportLocalUpdatePackage() = _effects.tryEmit(UiOneShot.ImportUpdatePackage)
     fun importAndVerifyLocalUpdateUri(uri: Uri) = updateManager.importAndVerifyLocalPackage(uri)
+
+    fun installVerifiedUpdateApk() {
+        if (updateManager.getVerifiedFile() == null) {
+            _effects.tryEmit(UiOneShot.Toast("Download or verify an APK package first."))
+            return
+        }
+        if (!updateManager.canRequestPackageInstalls()) {
+            pendingInstallAfterUnknownSources = true
+            _effects.tryEmit(UiOneShot.RequestUnknownSourcesPermission)
+            return
+        }
+        val intent = updateManager.buildVerifiedInstallIntent()
+        if (intent == null) {
+            _effects.tryEmit(UiOneShot.Toast("Verified APK is no longer available."))
+            return
+        }
+        pendingInstallAfterUnknownSources = false
+        _effects.tryEmit(UiOneShot.PromptInstallApk(intent))
+    }
+
+    fun onUnknownSourcesSettingsReturned() {
+        if (!pendingInstallAfterUnknownSources) return
+        pendingInstallAfterUnknownSources = false
+        if (updateManager.canRequestPackageInstalls()) {
+            installVerifiedUpdateApk()
+        } else {
+            _effects.tryEmit(UiOneShot.Toast("Allow \"Install unknown apps\" in Settings to install updates."))
+        }
+    }
 
     fun exportVerifiedUpdateApk() {
         val file = updateManager.getVerifiedFile()
@@ -918,8 +1038,15 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openGitHubReleaseInBrowser() {
-        val url = updateManager.status.value.availableRelease?.htmlUrl
-        if (!url.isNullOrBlank() && url.startsWith("https://github.com/")) {
+        val raw = updateManager.status.value.availableRelease?.htmlUrl?.trim().orEmpty()
+        val parsed = runCatching { java.net.URL(raw) }.getOrNull()
+        val url = parsed?.toString()
+        val valid = url != null &&
+            parsed.protocol.equals("https", ignoreCase = true) &&
+            parsed.host.equals("github.com", ignoreCase = true) &&
+            parsed.userInfo.isNullOrEmpty() &&
+            (parsed.port == -1 || parsed.port == 443)
+        if (valid) {
             _effects.tryEmit(UiOneShot.OpenExternalUrl(url))
         } else {
             _effects.tryEmit(UiOneShot.Toast("Check for an available release first."))
@@ -929,13 +1056,34 @@ class PupViewModel(application: Application) : AndroidViewModel(application) {
     fun acceptClipboardInvite() {
         val prompt = _clipboardInvite.value ?: return
         _clipboardInvite.value = null
-        val err = joinRemoteInvite(prompt.rawText)
-        if (err.isNotEmpty()) _effects.tryEmit(UiOneShot.Toast(err))
-        else openDialog(PupDialog.PairingRemote)
+        when {
+            prompt.isQrLink -> {
+                val out = acceptSignedQrPayload(prompt.rawText)
+                if (out.ok) openDialog(PupDialog.PairingQr)
+            }
+            prompt.isReply -> {
+                val err = lanSync.useInviteReply(prompt.rawText)
+                if (err.isNotEmpty()) {
+                    _effects.tryEmit(UiOneShot.Toast(err))
+                } else {
+                    _effects.tryEmit(UiOneShot.Toast("Reply loaded — connecting to partner…"))
+                    openDialog(PupDialog.PairingRemote)
+                    repo.refreshStatus()
+                }
+            }
+            else -> {
+                val err = joinRemoteInvite(prompt.rawText)
+                if (err.isNotEmpty()) _effects.tryEmit(UiOneShot.Toast(err))
+                else openDialog(PupDialog.PairingRemote)
+            }
+        }
     }
 
     fun dismissClipboardInvite() {
-        lastIgnoredClipboard = _clipboardInvite.value?.rawText ?: ""
+        val cur = _clipboardInvite.value
+        if (cur != null && !cur.fromExternalIntent) {
+            lastIgnoredClipboard = cur.rawText
+        }
         _clipboardInvite.value = null
     }
 

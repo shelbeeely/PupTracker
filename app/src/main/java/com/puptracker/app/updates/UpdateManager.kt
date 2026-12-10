@@ -4,7 +4,10 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
 import com.puptracker.app.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,10 +22,9 @@ import java.util.concurrent.Executors
  * GitHub is strictly an optional software distribution channel:
  * - Zero dependency from P2P mesh or local database.
  * - Preserves all user data, peer identities, keys, and CRDT ledger across updates.
- * - Complies with Google Play Creator Program rules: downloads & cryptographically verifies
- *   packages (SHA-256, ECDSA manifest signature, APK signing certificate match), supports
- *   SAF export & manual local APK import/verification, and hands off external release URLs
- *   via standard ACTION_VIEW rather than invoking restricted install APIs.
+ * - Designed for sideloaded builds: cryptographically verifies packages (SHA-256, ECDSA manifest
+ *   signature, APK signing certificate match) before launching an in-app system installer prompt
+ *   via FileProvider, SAF export, or manual local APK import/verification.
  */
 class UpdateManager private constructor(context: Context) {
     private val app = context.applicationContext
@@ -44,10 +46,13 @@ class UpdateManager private constructor(context: Context) {
             currentVersion = BuildConfig.VERSION_NAME,
             currentVersionCode = BuildConfig.VERSION_CODE,
             manifestRollbackCount = store.historyCount(),
-            statusText = if (cfg.repoSlug.isEmpty()) {
-                "Configure a private owner/repo & fine-grained token to check releases."
-            } else {
-                "Ready (${cfg.channel.label} channel • ${cfg.interval.label})"
+            statusText = when {
+                cfg.repoSlug.isEmpty() && !cfg.hasToken ->
+                    "Configure a private owner/repo & token (or bundle via Secrets) to check releases."
+                cfg.repoSlug.isEmpty() ->
+                    "Bundled GitHub PAT active. Enter owner/repo to check releases."
+                else ->
+                    "Ready (${cfg.channel.label} channel • ${cfg.interval.label})"
             }
         )
     }
@@ -77,7 +82,11 @@ class UpdateManager private constructor(context: Context) {
         val cfg = store.loadConfig()
         _status.value = _status.value.copy(
             config = cfg,
-            statusText = "GitHub token cleared from Android Keystore."
+            statusText = if (cfg.bundledTokenPresent) {
+                "Local override cleared — bundled build-time PAT remains active."
+            } else {
+                "GitHub token cleared from Android Keystore."
+            }
         )
     }
 
@@ -96,7 +105,7 @@ class UpdateManager private constructor(context: Context) {
             if (token.isBlank()) {
                 _status.value = _status.value.copy(
                     busy = false,
-                    errorText = "Enter a fine-grained GitHub token with Contents: Read-only."
+                    errorText = "No bundled or local GitHub token configured. Set GITHUB_RELEASE_PAT in Secrets or enter a read-only token."
                 )
                 onComplete?.invoke(false)
                 return@execute
@@ -162,12 +171,23 @@ class UpdateManager private constructor(context: Context) {
         trustedKeyB64: String,
         token: String
     ): Pair<ReleaseManifest?, String> {
+        val requireSignedManifest = trustedKeyB64.isNotBlank()
         val mAsset = release.assets.firstOrNull {
             it.name == "release-manifest.json" || it.name == "release-manifest.txt"
-        } ?: return null to ""
+        } ?: return if (requireSignedManifest) {
+            null to "Rejected: Signed release manifest missing from ${release.tagName}."
+        } else {
+            null to ""
+        }
 
         val mBytesRes = client.downloadSmallAsset(mAsset.apiDownloadUrl, token)
-        if (mBytesRes !is GitHubReleaseClient.FetchResult.Ok) return null to ""
+        if (mBytesRes !is GitHubReleaseClient.FetchResult.Ok) {
+            return if (requireSignedManifest) {
+                null to "Rejected: Could not download release manifest for ${release.tagName}."
+            } else {
+                null to ""
+            }
+        }
 
         val sigAsset = release.assets.firstOrNull {
             it.name == "${mAsset.name}.sig" || it.name == "release-manifest.sig"
@@ -180,21 +200,31 @@ class UpdateManager private constructor(context: Context) {
         } else ""
 
         val parsed = ReleaseVerifier.parseReleaseManifest(mBytesRes.value, sigText) ?: return null to "Malformed release manifest."
-        if (trustedKeyB64.isNotBlank()) {
+        if (requireSignedManifest) {
             if (!ReleaseVerifier.verifyManifestSignature(mBytesRes.value, sigText, trustedKeyB64)) {
                 return null to "Rejected: ECDSA manifest signature verification failed."
+            }
+            if (parsed.versionCode > 0 && parsed.versionCode < BuildConfig.VERSION_CODE) {
+                return null to "Rejected: Release manifest versionCode (${parsed.versionCode}) is older than installed (${BuildConfig.VERSION_CODE})."
             }
         }
         return parsed to ""
     }
 
-    fun downloadAndVerifyLatest() {
+    fun downloadAndVerifyLatest(onVerified: (() -> Unit)? = null) {
         val rel = _status.value.availableRelease ?: return
         val cfg = store.loadConfig()
         val token = store.loadToken()
         val manifest = _status.value.manifest
 
         io.execute {
+            if (cfg.signingPubKeyB64.isNotBlank() && manifest == null) {
+                _status.value = _status.value.copy(
+                    busy = false,
+                    errorText = "Rejected: A signed release manifest is required because a trusted signing key is configured."
+                )
+                return@execute
+            }
             val apkAsset = rel.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
             if (apkAsset == null) {
                 _status.value = _status.value.copy(
@@ -212,8 +242,18 @@ class UpdateManager private constructor(context: Context) {
             )
 
             updatesDir.mkdirs()
-            val safeName = apkAsset.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val rawSafe = apkAsset.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val safeName = if (rawSafe.isBlank() || rawSafe == "." || rawSafe == "..") {
+                "update-${System.currentTimeMillis()}.apk"
+            } else rawSafe
             val destFile = File(updatesDir, safeName)
+            if (destFile.canonicalFile.parentFile != updatesDir.canonicalFile) {
+                _status.value = _status.value.copy(
+                    busy = false,
+                    errorText = "Rejected invalid package path."
+                )
+                return@execute
+            }
             val dl = client.downloadAssetToFile(
                 assetUrl = apkAsset.apiDownloadUrl,
                 token = token,
@@ -238,7 +278,13 @@ class UpdateManager private constructor(context: Context) {
                 }
                 ?: ""
 
-            val report = verifyDownloadedPackage(destFile, expectedSha, manifest, cfg.signingPubKeyB64)
+            val report = verifyDownloadedPackage(
+                apkFile = destFile,
+                expectedShaRaw = expectedSha,
+                manifest = manifest,
+                trustedPubKeyB64 = cfg.signingPubKeyB64,
+                requireChecksum = true
+            )
             if (report.allVerified) {
                 lastVerifiedFile = destFile
                 store.recordVerifiedVersionHistory(rel.tagName)
@@ -248,8 +294,9 @@ class UpdateManager private constructor(context: Context) {
                     verification = report,
                     manifestRollbackCount = store.historyCount(),
                     errorText = "",
-                    statusText = "Verified ${apkAsset.name}! Ready for SAF export or external release install."
+                    statusText = "Verified ${apkAsset.name}! Ready to install or save."
                 )
+                onVerified?.invoke()
             } else {
                 destFile.delete()
                 lastVerifiedFile = null
@@ -285,7 +332,17 @@ class UpdateManager private constructor(context: Context) {
             }
 
             val cfg = store.loadConfig()
-            val report = verifyDownloadedPackage(target, expectedShaOrBlank, _status.value.manifest, cfg.signingPubKeyB64)
+            val manifest = _status.value.manifest
+            val resolvedExpected = expectedShaOrBlank.ifBlank {
+                manifest?.artifacts?.firstOrNull { it.platform == TargetPlatform.ANDROID }?.sha256 ?: ""
+            }
+            val report = verifyDownloadedPackage(
+                apkFile = target,
+                expectedShaRaw = resolvedExpected,
+                manifest = manifest,
+                trustedPubKeyB64 = cfg.signingPubKeyB64,
+                requireChecksum = resolvedExpected.isNotBlank() || manifest != null
+            )
             if (report.allVerified) {
                 lastVerifiedFile = target
                 _status.value = _status.value.copy(
@@ -293,7 +350,7 @@ class UpdateManager private constructor(context: Context) {
                     progress = 1f,
                     verification = report,
                     errorText = "",
-                    statusText = "Manually imported APK verified! Ready to save."
+                    statusText = "Manually imported APK verified! Ready to install or save."
                 )
             } else {
                 target.delete()
@@ -311,33 +368,43 @@ class UpdateManager private constructor(context: Context) {
 
     fun getVerifiedFile(): File? = lastVerifiedFile?.takeIf { it.isFile && _status.value.verification?.allVerified == true }
 
+    fun canRequestPackageInstalls(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            app.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    fun buildVerifiedInstallIntent(): Intent? {
+        val file = getVerifiedFile() ?: return null
+        val contentUri = FileProvider.getUriForFile(app, "${app.packageName}.updates", file)
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
     private fun verifyDownloadedPackage(
         apkFile: File,
         expectedShaRaw: String,
         manifest: ReleaseManifest?,
-        trustedPubKeyB64: String
+        trustedPubKeyB64: String,
+        requireChecksum: Boolean
     ): VerificationReport {
         val actualSha = ReleaseVerifier.computeSha256Hex(apkFile)
-        val expectedHex = ReleaseVerifier.extractSha256Hex(expectedShaRaw) ?: ""
-        val checksumOk = if (expectedHex.isNotEmpty()) {
-            ReleaseVerifier.verifySha256(actualSha, expectedHex)
-        } else {
-            // Require explicit checksum when online release manifest or .sha256 is expected,
-            // or allow local manual inspection to still report digest & APK cert check.
-            expectedShaRaw.isBlank()
-        }
-
-        val sigChecked = trustedPubKeyB64.isNotBlank() && manifest != null
-        val sigOk = if (sigChecked && manifest != null) {
-            ReleaseVerifier.verifyManifestSignature(manifest.canonicalBytes, manifest.signatureB64, trustedPubKeyB64)
-        } else !sigChecked
-
+        val meta = ReleaseVerifier.verifyPackageMetadata(
+            actualShaHex = actualSha,
+            expectedShaRaw = expectedShaRaw,
+            manifest = manifest,
+            trustedPubKeyB64 = trustedPubKeyB64,
+            installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            requireChecksum = requireChecksum
+        )
         val (certOk, certMsg) = ReleaseVerifier.verifyApkMatchesInstalledApp(app, apkFile)
         val summary = buildString {
-            if (!checksumOk) append("SHA-256 checksum mismatch. ")
-            if (sigChecked && !sigOk) append("Manifest ECDSA signature invalid. ")
+            if (meta.errorSummary.isNotEmpty()) append(meta.errorSummary).append(' ')
             if (!certOk) append("$certMsg. ")
-            if (checksumOk && sigOk && certOk) {
+            if (meta.checksumPassed && meta.signaturePassed && certOk) {
                 append("SHA-256 OK • $certMsg")
             }
         }.trim()
@@ -345,16 +412,16 @@ class UpdateManager private constructor(context: Context) {
         return VerificationReport(
             fileName = apkFile.name,
             sha256Actual = actualSha,
-            checksumExpected = expectedHex,
-            checksumPassed = checksumOk,
-            signatureChecked = sigChecked,
-            signaturePassed = sigOk,
+            checksumExpected = meta.expectedHex,
+            checksumPassed = meta.checksumPassed,
+            signatureChecked = meta.signatureChecked,
+            signaturePassed = meta.signaturePassed,
             packageCertChecked = true,
             packageCertPassed = certOk,
             versionNewer = _status.value.availableRelease?.let {
                 ReleaseVerifier.isNewerVersion(it.tagName, BuildConfig.VERSION_NAME)
             } ?: false,
-            verifiedFilePath = if (checksumOk && sigOk && certOk) apkFile.absolutePath else "",
+            verifiedFilePath = if (meta.checksumPassed && meta.signaturePassed && certOk) apkFile.absolutePath else "",
             summary = summary
         )
     }

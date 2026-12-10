@@ -6,8 +6,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -30,7 +32,15 @@ class QuicAndNatEngine(
     private val lock = Any()
     private val seqGen = AtomicInteger(1)
     private val pendingAcks = ConcurrentHashMap<String, AckWaiter>()
-    private val io = Executors.newCachedThreadPool()
+    private val receiveExec = Executors.newSingleThreadExecutor()
+    private val workerExec = ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(64),
+        ThreadPoolExecutor.DiscardPolicy()
+    )
 
     private var socket: DatagramSocket? = null
     @Volatile
@@ -63,7 +73,7 @@ class QuicAndNatEngine(
                 socket = sock
                 localPort = sock.localPort
                 running = true
-                io.execute { receiveLoop(sock) }
+                receiveExec.execute { receiveLoop(sock) }
                 true
             } catch (_: Exception) {
                 false
@@ -150,6 +160,64 @@ class QuicAndNatEngine(
     }
 
     /**
+     * Multi-socket birthday-paradox & sequential port-offset UDP punch burst for symmetric NATs.
+     * Opens a bounded pool of temporary sockets, sprays staggered `TYPE_DCUTR_PUNCH` frames around
+     * [basePort], and checks if any probe receives an immediate peer ACK.
+     */
+    fun attemptMultiPortPunch(
+        targetIp: InetAddress,
+        basePort: Int,
+        burstSocketCount: Int = 12,
+        windowSpread: Int = 10,
+        delayMs: Long = 35L
+    ): InetSocketAddress? {
+        if (basePort !in 1024..65535) return null
+        val sockets = ArrayList<DatagramSocket>(burstSocketCount)
+        try {
+            repeat(burstSocketCount.coerceIn(2, 24)) {
+                runCatching {
+                    sockets.add(DatagramSocket(0).apply { soTimeout = delayMs.toInt().coerceAtLeast(25) })
+                }
+            }
+            if (sockets.isEmpty()) return null
+            val candidatePorts = buildList {
+                add(basePort)
+                for (delta in 1..windowSpread.coerceIn(1, 24)) {
+                    if (basePort + delta <= 65535) add(basePort + delta)
+                    if (basePort - delta >= 1024) add(basePort - delta)
+                }
+            }
+            val recvBuf = ByteArray(512)
+            for (sock in sockets) {
+                for (port in candidatePorts) {
+                    val seq = seqGen.incrementAndGet()
+                    val frame = encodeFrame(0, seq, TYPE_DCUTR_PUNCH, ByteArray(0))
+                    val dest = InetSocketAddress(targetIp, port)
+                    runCatching { sock.send(DatagramPacket(frame, frame.size, dest)) }
+                }
+            }
+            for (sock in sockets) {
+                val pkt = DatagramPacket(recvBuf, recvBuf.size)
+                val received = runCatching {
+                    sock.receive(pkt)
+                    true
+                }.getOrDefault(false)
+                if (received && pkt.length >= HEADER_LEN) {
+                    val decoded = decodeFrame(pkt.data.copyOfRange(0, pkt.length))
+                    if (decoded != null && (decoded.type == TYPE_ACK || decoded.type == TYPE_DCUTR_PUNCH)) {
+                        return InetSocketAddress(pkt.address, pkt.port)
+                    }
+                }
+            }
+            return null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            sockets.forEach { runCatching { it.close() } }
+        }
+    }
+
+    /**
      * Sends a reliable multiplexed stream packet over UDP and waits for an ACK with up to [maxRetries].
      */
     fun sendReliable(
@@ -195,7 +263,7 @@ class QuicAndNatEngine(
                     TYPE_DATA -> {
                         val ack = encodeFrame(parsed.streamId, parsed.seq, TYPE_ACK, ByteArray(0))
                         sock.send(DatagramPacket(ack, ack.size, sender))
-                        io.execute { onDataFrame(sender, parsed.streamId, parsed.payload) }
+                        workerExec.execute { onDataFrame(sender, parsed.streamId, parsed.payload) }
                     }
                     TYPE_ACK -> {
                         completeAck(sender, parsed.seq)
@@ -206,12 +274,15 @@ class QuicAndNatEngine(
                         sock.send(DatagramPacket(resp, resp.size, sender))
                     }
                     TYPE_NAT_PROBE_RESP -> {
-                        val ep = String(parsed.payload, StandardCharsets.UTF_8).trim()
-                        if (ep.isNotEmpty()) {
-                            externalEndpoint = ep
-                            natStatus = NatStatus.OPEN_OR_CONE
+                        val key = ackKey(sender, parsed.seq)
+                        if (pendingAcks.containsKey(key)) {
+                            val ep = String(parsed.payload, StandardCharsets.UTF_8).trim()
+                            if (ep.isNotEmpty() && parseNumericHostPort(ep) != null) {
+                                externalEndpoint = ep
+                                natStatus = NatStatus.OPEN_OR_CONE
+                            }
+                            completeAck(sender, parsed.seq)
                         }
-                        completeAck(sender, parsed.seq)
                     }
                     TYPE_DCUTR_PUNCH -> {
                         val ack = encodeFrame(0, parsed.seq, TYPE_ACK, ByteArray(0))
@@ -237,9 +308,11 @@ class QuicAndNatEngine(
 
     fun shutdown() {
         stop()
-        io.shutdownNow()
+        receiveExec.shutdownNow()
+        workerExec.shutdownNow()
         try {
-            io.awaitTermination(300, TimeUnit.MILLISECONDS)
+            receiveExec.awaitTermination(300, TimeUnit.MILLISECONDS)
+            workerExec.awaitTermination(300, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
         }
     }
@@ -282,15 +355,35 @@ class QuicAndNatEngine(
             return Frame(streamId, seq, type, payload)
         }
 
-        fun parseHostPort(spec: String): InetSocketAddress? {
+        fun parseNumericHostPort(spec: String): Pair<String, Int>? {
             val trimmed = spec.trim()
-            if (trimmed.isEmpty()) return null
+            if (trimmed.isEmpty() || trimmed.length > 64 || trimmed.any { it.isWhitespace() || it.code < 0x20 }) return null
             val idx = trimmed.lastIndexOf(':')
             if (idx <= 0 || idx == trimmed.lastIndex) return null
             val host = trimmed.substring(0, idx).removePrefix("[").removeSuffix("]")
             val port = trimmed.substring(idx + 1).toIntOrNull() ?: return null
             if (port !in 1..65535) return null
-            return InetSocketAddress(InetAddress.getByName(host), port)
+            if (!IPV4_RE.matches(host) && !IPV6_RE.matches(host)) return null
+            return host to port
         }
+
+        fun parseHostPort(spec: String): InetSocketAddress? {
+            val trimmed = spec.trim()
+            if (trimmed.isEmpty() || trimmed.length > 255 || trimmed.any { it.isWhitespace() || it.code < 0x20 }) return null
+            val idx = trimmed.lastIndexOf(':')
+            if (idx <= 0 || idx == trimmed.lastIndex) return null
+            val host = trimmed.substring(0, idx).removePrefix("[").removeSuffix("]")
+            if (host.isEmpty() || host.contains('/') || host.contains('@')) return null
+            val port = trimmed.substring(idx + 1).toIntOrNull() ?: return null
+            if (port !in 1..65535) return null
+            return try {
+                InetSocketAddress(InetAddress.getByName(host), port)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private val IPV4_RE = Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
+        private val IPV6_RE = Regex("^[0-9a-fA-F:]{2,45}$")
     }
 }

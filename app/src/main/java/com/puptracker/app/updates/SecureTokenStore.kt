@@ -3,17 +3,19 @@ package com.puptracker.app.updates
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.puptracker.app.BuildConfig
+import com.puptracker.app.crdt.Base64Compat
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores user-entered GitHub fine-grained PAT or GitHub App installation token encrypted at rest
- * with an AndroidKeyStore AES-256-GCM master key. Never hardcodes credentials in code or BuildConfig.
+ * Stores GitHub release credentials & preferences. Uses an optional bundled read-only fine-grained PAT
+ * from [BuildConfig.GITHUB_RELEASE_PAT] automatically when present, and encrypts any local override token
+ * at rest with AndroidKeyStore AES-256-GCM.
  */
 class SecureTokenStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -36,11 +38,18 @@ class SecureTokenStore(context: Context) {
 
     fun loadToken(): String {
         val wrapped = prefs.getString(KEY_TOKEN_ENC, "") ?: ""
-        if (wrapped.isEmpty()) return ""
-        return decryptString(wrapped) ?: ""
+        if (wrapped.isNotEmpty()) {
+            val decrypted = decryptString(wrapped)
+            if (!decrypted.isNullOrBlank()) return decrypted
+        }
+        return bundledToken()
     }
 
-    fun hasToken(): Boolean = !prefs.getString(KEY_TOKEN_ENC, "").isNullOrEmpty()
+    fun hasBundledToken(): Boolean = bundledToken().isNotEmpty()
+
+    fun hasLocalTokenOverride(): Boolean = !prefs.getString(KEY_TOKEN_ENC, "").isNullOrEmpty()
+
+    fun hasToken(): Boolean = hasLocalTokenOverride() || hasBundledToken()
 
     fun saveConfig(
         repoSlug: String,
@@ -68,14 +77,26 @@ class SecureTokenStore(context: Context) {
 
     fun historyCount(): Int = prefs.getStringSet(KEY_HISTORY, emptySet())?.size ?: 0
 
-    fun loadConfig(): UpdateConfig = UpdateConfig(
-        repoSlug = prefs.getString(KEY_REPO, "") ?: "",
-        channel = ReleaseChannel.fromId(prefs.getString(KEY_CHANNEL, ReleaseChannel.STABLE.id)),
-        interval = UpdateInterval.fromId(prefs.getString(KEY_INTERVAL, UpdateInterval.DAILY.id)),
-        signingPubKeyB64 = prefs.getString(KEY_SIGNING_PUB, "") ?: "",
-        hasToken = hasToken(),
-        lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECK, 0L)
-    )
+    fun loadConfig(): UpdateConfig {
+        val savedRepo = prefs.getString(KEY_REPO, "")?.trim().orEmpty()
+        val savedChannel = prefs.getString(KEY_CHANNEL, "")?.trim().orEmpty()
+        val savedKey = prefs.getString(KEY_SIGNING_PUB, "")?.trim().orEmpty()
+        val localOverride = hasLocalTokenOverride()
+        val bundledPat = hasBundledToken()
+        return UpdateConfig(
+            repoSlug = savedRepo.ifEmpty { BuildConfig.GITHUB_RELEASE_REPO.trim() },
+            channel = ReleaseChannel.fromId(savedChannel.ifEmpty { BuildConfig.GITHUB_RELEASE_CHANNEL }),
+            interval = UpdateInterval.fromId(prefs.getString(KEY_INTERVAL, UpdateInterval.DAILY.id)),
+            signingPubKeyB64 = savedKey.ifEmpty { BuildConfig.GITHUB_SIGNING_PUBKEY.trim() },
+            hasToken = localOverride || bundledPat,
+            hasLocalTokenOverride = localOverride,
+            bundledTokenPresent = bundledPat,
+            lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECK, 0L)
+        )
+    }
+
+    private fun bundledToken(): String =
+        BuildConfig.GITHUB_RELEASE_PAT.trim().takeIf { it.isNotEmpty() && !it.endsWith("_DEFAULT_VALUE") } ?: ""
 
     private fun masterKey(): SecretKey? {
         return try {
@@ -111,7 +132,7 @@ class SecureTokenStore(context: Context) {
             blob[0] = iv.size.toByte()
             System.arraycopy(iv, 0, blob, 1, iv.size)
             System.arraycopy(ct, 0, blob, 1 + iv.size, ct.size)
-            Base64.getEncoder().withoutPadding().encodeToString(blob)
+            Base64Compat.encodeNoPad(blob)
         } catch (_: Exception) {
             null
         }
@@ -120,7 +141,7 @@ class SecureTokenStore(context: Context) {
     private fun decryptString(wrapped: String): String? {
         val key = masterKey() ?: return null
         return try {
-            val blob = Base64.getDecoder().decode(wrapped)
+            val blob = Base64Compat.decode(wrapped)
             if (blob.size < 14) return null
             val ivLen = blob[0].toInt() and 0xFF
             if (ivLen !in 12..16 || blob.size <= 1 + ivLen + 16) return null

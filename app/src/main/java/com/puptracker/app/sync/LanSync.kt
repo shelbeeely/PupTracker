@@ -11,6 +11,8 @@ import android.os.Build
 import android.text.TextUtils
 import android.util.Log
 import com.puptracker.app.BuildConfig
+import com.puptracker.app.mesh.CommunityRelayClient
+import com.puptracker.app.mesh.MeshCoordinator
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -173,6 +175,8 @@ class LanSync(
         override fun pendingPeersSnapshot(): List<String> = synchronized(remoteLock) { ArrayList(pending.keys) }
         override fun meetNow(peer: String) = this@LanSync.meetNow(peer)
         override fun emit(type: String, vararg kv: String) = this@LanSync.emit(type, *kv)
+        override fun communityClient(): CommunityRelayClient = MeshCoordinator.get(ctx).communityRelays
+        override fun autoCommunityFallbackOn(): Boolean = MeshCoordinator.get(ctx).communityRelays.enabled
     })
 
     private val discovery = LanSyncDiscovery(ctx, allowLoopback, this, object : LanSyncDiscovery.Callbacks {
@@ -301,6 +305,9 @@ class LanSync(
             ensureServer()
             discovery.startNsd()
             startRemote()
+            if (remoteOn() && MeshCoordinator.get(ctx).communityRelays.enabled) {
+                io.execute { mailbox.pollCommunityFallback() }
+            }
         }
         if (mailbox.letterMissed) mailbox.redeliverAllMissed()
     }
@@ -489,6 +496,7 @@ class LanSync(
                 r = if (forcedPunch()) null else openRoute(peer, addr, port, key, false, TIMEOUT_MS, lanMs)
                 if (r == null && remote && lettersAllowed() && mailbox.syncByLetter(peer, payloadJson)) return@execute
                 if (r == null && remote && !forcedPunch()) r = openDirect(peer, key, TIMEOUT_MS)
+                if (r == null && remote && lettersAllowed() && mailbox.syncByCommunityFallback(peer, payloadJson)) return@execute
                 if (r == null) {
                     val w = Work(peer).apply { payload = payloadJson }
                     if (remote && queueForWindow(w)) {
@@ -858,7 +866,7 @@ class LanSync(
 
     // ----------------------------------------------------------------- internet sync
 
-    fun remoteOn(): Boolean = prefs().getBoolean("remoteOn", false)
+    fun remoteOn(): Boolean = prefs().getBoolean("remoteOn", true)
 
     @Synchronized
     fun setRemoteSync(on: Boolean) {
@@ -957,6 +965,11 @@ class LanSync(
                 val w = Work(peer).apply { test = true }
                 if (r != null) {
                     runClient(r, key, w)
+                    return@execute
+                }
+                if (lettersAllowed() && mailbox.testByCommunityFallback(peer)) {
+                    lastRoutes[peer] = "community"
+                    emit("remoteTest", "peer", peer, "ok", "true", "via", "community")
                     return@execute
                 }
                 if (queueForWindow(w)) {
@@ -1368,6 +1381,9 @@ class LanSync(
     private fun runWindow(deadline: Long) {
         mailbox.kickLines(false)
         discovery.trimDiscovery()
+        if (remoteOn() && MeshCoordinator.get(ctx).communityRelays.enabled) {
+            mailbox.pollCommunityFallback()
+        }
         val ids = peers()
         if (ids.size == 1) {
             runWindow(ids[0], deadline, false)
@@ -1458,7 +1474,12 @@ class LanSync(
         } finally {
             s?.close()
             SyncCrypto.wipe(key)
-            if (work != null && !work.done()) retryLater(work)
+            if (work != null && !work.done()) {
+                if (work.payload != null && remoteOn() && lettersAllowed() && mailbox.syncByCommunityFallback(peer, work.payload!!)) {
+                    work.payload = null
+                }
+                if (!work.done()) retryLater(work)
+            }
         }
     }
 
@@ -1816,21 +1837,21 @@ class LanSync(
         val myV6 = myAddresses().any { it.indexOf(':') >= 0 }
         val relays = relaysFor(peer)
         if (relays.isNotEmpty() && relayState == "unreachable") {
-            return "Couldn't reach the relay (${TextUtils.join(", ", relays)}). Check that the relay computer is on with the relay running. Settings → Relay computer → Check tells you more."
+            return "Couldn't reach the custom relay (${TextUtils.join(", ", relays)}). Community fallback relays work automatically on port 443 with no setup."
         }
         if (relays.isNotEmpty() && relayState == "alone") {
-            return "This phone reached the relay, but your partner's phone didn't come. Their app needs Pup Tracker 2.4 or newer with internet sync on, and to be open (or Live notifications on). If they've never synced with this relay set, send them your connection code."
+            return "Reached the custom relay, waiting for partner. Automatic community relay fallback will also sync when both apps are active."
         }
         if (peer == null || peer.isEmpty()) {
-            return "This phone doesn't know an internet address for your partner yet. Sync once on the same Wi-Fi with internet sync on for both of you, or paste their connection code."
+            return "No direct address saved for partner yet — automatic community fallback will still sync encrypted updates over public relays."
         }
         if (peer.endpoint.isNotEmpty()) {
-            return "Couldn't reach ${peer.endpoint}. Check the port forwarding on that router, and that your partner's app is open with internet sync on."
+            return "Couldn't reach ${peer.endpoint} directly. Sync will fall back automatically to outbound community relays."
         }
         if (!myV6) {
-            return "This phone has no IPv6 internet address on this network, and your partner hasn't set a public address. Try another network (many mobile networks have IPv6), or use a relay computer (Settings → Stay in sync when apart → Relay computer)."
+            return "This network only provides carrier-NAT IPv4 (no inbound IPv6). Encrypted updates automatically route through outbound community relays."
         }
-        return "Couldn't reach your partner's phone. Their app needs to be open (or Live notifications on) with internet sync on. If either of you changed networks, send a fresh connection code. Some networks block direct connections."
+        return "Couldn't reach partner directly. Outbound community relay fallback handles strict NATs automatically when enabled."
     }
 
     @Synchronized
@@ -1898,6 +1919,41 @@ class LanSync(
 
     fun canCheckMail(): Boolean = mailbox.canCheckMail()
     fun checkMail(maxMs: Long): Int = mailbox.checkMail(maxMs)
+    fun pollCommunityNow(): Int = mailbox.pollCommunityFallback()
+    fun ensureLocalIdForPeer(peer: String, myId: String) {
+        if (isPeer(peer) && LanSyncStore.ID.matcher(myId).matches() && myId != peer && mailbox.myIdFor(peer).isEmpty()) {
+            peerPrefs(peer).edit().putString("myId", myId).apply()
+            mailbox.updateLines()
+        }
+    }
+
+    @Synchronized
+    fun registerQrPeer(
+        deviceId: String,
+        name: String,
+        role: String,
+        sharedKey: ByteArray,
+        myDeviceId: String
+    ): Boolean {
+        if (!LanSyncStore.ID.matcher(deviceId).matches() || isPeer(deviceId)) return false
+        if (peers().size >= MAX_PEERS) return false
+        val peerObj = JSONObject().apply {
+            put("deviceId", deviceId)
+            put("name", name.ifEmpty { "Partner" })
+            put("role", role)
+        }
+        if (LanSyncStore.ID.matcher(myDeviceId).matches()) {
+            myInfoJson = JSONObject().apply { put("deviceId", myDeviceId) }.toString()
+        }
+        storePairing(sharedKey, peerObj, "", DEFAULT_PORT)
+        ensureLocalIdForPeer(deviceId, myDeviceId)
+        if (!prefs().contains("remoteOn")) {
+            prefs().edit().putBoolean("remoteOn", true).apply()
+        }
+        if (remoteOn() && isListening()) startRemote()
+        return true
+    }
+
     fun holdLines(ms: Long) = mailbox.holdLines(ms)
 
     // ----------------------------------------------------------------- remote & nearby pairing
@@ -1931,7 +1987,7 @@ class LanSync(
             val mine = myInfo()
             if (mine.isEmpty()) {
                 if (activePairingCode() == null) stopServer()
-                r.put("error", "This phone has no internet address your partner could reach (no IPv6 on this network). Add a relay computer below, ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.")
+                r.put("error", "This network uses carrier-NAT IPv4 without inbound IPv6. Pair with QR Exchange instead (works with zero setup on any NAT); once paired, sync routes automatically via encrypted community relays.")
                 return r.toString()
             }
             val inv = RemotePair.Invite.create(RemoteLink.format(mine), System.currentTimeMillis(), random)
@@ -2064,7 +2120,7 @@ class LanSync(
         }
         if (punchPairs(host).isEmpty() && myRelays().isEmpty()) {
             joining = null
-            emit("pairResult", "ok", false, "error", "Couldn't reach your partner's phone, and this phone has no IPv6 address to meet it with. Try another network (many mobile networks have IPv6), add a relay computer, or pair on the same Wi-Fi or a phone hotspot.")
+            emit("pairResult", "ok", false, "error", "Couldn't reach your partner directly across carrier-NAT IPv4. Use QR Exchange instead (zero configuration), or pair once on the same Wi-Fi — ongoing sync works everywhere via community fallback.")
             return
         }
         try {

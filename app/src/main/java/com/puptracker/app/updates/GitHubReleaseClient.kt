@@ -185,8 +185,8 @@ class GitHubReleaseClient {
             } catch (_: Exception) {
                 return FetchResult.Error(ErrorKind.INVALID_CONFIG, "Malformed URL")
             }
-            if (!url.protocol.equals("https", ignoreCase = true)) {
-                return FetchResult.Error(ErrorKind.INVALID_CONFIG, "Non-HTTPS endpoint blocked")
+            if (!isTrustedDownloadUrl(url)) {
+                return FetchResult.Error(ErrorKind.INVALID_CONFIG, "Untrusted endpoint blocked: ${url.host}")
             }
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
@@ -214,10 +214,12 @@ class GitHubReleaseClient {
                     if (loc.isEmpty()) {
                         return FetchResult.Error(ErrorKind.INVALID_DATA, "Empty redirect location")
                     }
-                    val nextUrl = URL(url, loc)
-                    if (!nextUrl.protocol.equals("https", ignoreCase = true) ||
-                        !ALLOWED_DOWNLOAD_HOSTS.any { nextUrl.host.equals(it, true) || nextUrl.host.endsWith(".$it", true) }
-                    ) {
+                    val nextUrl = try {
+                        URL(url, loc)
+                    } catch (_: Exception) {
+                        return FetchResult.Error(ErrorKind.INVALID_CONFIG, "Malformed redirect URL")
+                    }
+                    if (!isTrustedDownloadUrl(nextUrl)) {
                         return FetchResult.Error(ErrorKind.INVALID_CONFIG, "Untrusted redirect host blocked: ${nextUrl.host}")
                     }
                     current = nextUrl.toString()
@@ -249,11 +251,25 @@ class GitHubReleaseClient {
     companion object {
         val REPO_SLUG_RE = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
         const val MAX_PACKAGE_BYTES = 256L * 1024L * 1024L
-        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+        private val EXACT_ALLOWED_HOSTS = setOf(
             "api.github.com",
             "github.com",
-            "githubusercontent.com",
-            "amazonaws.com"
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+            "codeload.github.com",
+            "s3.amazonaws.com"
         )
+        private val GITHUB_S3_ASSET_HOST_RE =
+            Regex("^github-production-release-asset-[a-z0-9]+\\.s3\\.amazonaws\\.com$", RegexOption.IGNORE_CASE)
+
+        fun isTrustedDownloadUrl(url: URL): Boolean {
+            if (!url.protocol.equals("https", ignoreCase = true)) return false
+            if (!url.userInfo.isNullOrEmpty()) return false
+            if (url.port != -1 && url.port != 443) return false
+            val host = url.host.orEmpty().lowercase()
+            if (host.isEmpty()) return false
+            return host in EXACT_ALLOWED_HOSTS || GITHUB_S3_ASSET_HOST_RE.matches(host)
+        }
     }
 }

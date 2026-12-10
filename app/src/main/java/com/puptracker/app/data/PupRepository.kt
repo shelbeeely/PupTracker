@@ -397,12 +397,20 @@ class PupRepository private constructor(context: Context) {
         val lan = SyncHub.lanSync(app)
         lan.onForeground()
         val st = synchronized(lock) { activeStateLocked() }
-        MeshCoordinator.get(app).startMesh(st.deviceId, st.profile.name, st.profile.role)
+        val peers = lan.peers()
+        for (peer in peers) {
+            lan.ensureLocalIdForPeer(peer, st.deviceId)
+        }
+        val mesh = MeshCoordinator.get(app)
+        mesh.startMesh(st.deviceId, st.profile.name, st.profile.role)
         LiveAlerts.clearPosted(app)
         LiveService.sync(app)
         bgExec.execute {
             processInboxAndQueues(syncIfDirty = true)
             checkMissedAndFetchMedia()
+            if ((peers.isNotEmpty() || book.order.isNotEmpty()) && mesh.communityRelays.enabled) {
+                mesh.syncMeshNow(st.deviceId, st.profile.name, st.profile.role)
+            }
         }
     }
 
@@ -647,16 +655,23 @@ class PupRepository private constructor(context: Context) {
 
     private fun syncPeersLocked(targets: Collection<String>) {
         val lan = SyncHub.lanSync(app)
-        if (!lan.isPaired()) return
-        val payloads = synchronized(lock) {
+        val mesh = MeshCoordinator.get(app)
+        val (activeSt, payloads) = synchronized(lock) {
             val now = System.currentTimeMillis()
+            val cur = activeStateLocked()
             val list = if (targets.isEmpty()) book.order.toList() else targets.distinct()
-            list.mapNotNull { pid ->
+            val items = list.mapNotNull { pid ->
                 book.rels[pid]?.let { st -> pid to JsonCodec.syncPayloadJson(st, now).toString() }
             }
+            cur to items
         }
-        for ((peer, json) in payloads) {
-            lan.syncNow(peer, json)
+        if (lan.isPaired()) {
+            for ((peer, json) in payloads) {
+                lan.syncNow(peer, json)
+            }
+        }
+        if (payloads.isNotEmpty()) {
+            mesh.syncMeshNow(activeSt.deviceId, activeSt.profile.name, activeSt.profile.role)
         }
     }
 
@@ -845,15 +860,18 @@ class PupRepository private constructor(context: Context) {
 
     fun pairViaSignedQr(rawUri: String): MeshCoordinator.QrAcceptOutcome {
         val mesh = MeshCoordinator.get(app)
+        val lan = SyncHub.lanSync(app)
         val outcome = mesh.acceptSignedQrInvite(rawUri)
         if (!outcome.ok) return outcome
         val validRole = outcome.role.takeIf { it in PupConstants.ROLES } ?: "solo"
         if (PupConstants.ID_RE.matches(outcome.deviceId)) {
+            var myDevId = ""
             synchronized(lock) {
                 val now = System.currentTimeMillis()
                 val curRole = activeStateLocked().profile.role
                 val st = SyncMerge.addRel(book, outcome.deviceId, curRole, now)
                 if (st != null) {
+                    myDevId = st.deviceId
                     st.partner = com.puptracker.app.core.PartnerInfo(
                         deviceId = outcome.deviceId,
                         name = outcome.name.ifEmpty { "Partner" },
@@ -873,6 +891,22 @@ class PupRepository private constructor(context: Context) {
                     finalizeAndPersistLocked(now)
                 }
             }
+            val sharedSecret = mesh.deriveSharedSecretForDevice(outcome.deviceId)
+            if (sharedSecret != null) {
+                try {
+                    lan.registerQrPeer(
+                        deviceId = outcome.deviceId,
+                        name = outcome.name.ifEmpty { "Partner" },
+                        role = validRole,
+                        sharedKey = sharedSecret,
+                        myDeviceId = myDevId
+                    )
+                } finally {
+                    sharedSecret.fill(0)
+                }
+            }
+            syncPeersAsync(listOf(outcome.deviceId))
+            bgExec.execute { lan.pollCommunityNow() }
             _events.tryEmit(RepoEvent.PlaySound("chime", buzzPulses = 2))
             _events.tryEmit(RepoEvent.Toast("QR verified for ${outcome.name}! SAS: ${outcome.sasCode}"))
         }
@@ -882,6 +916,7 @@ class PupRepository private constructor(context: Context) {
     fun unpairPartner(peer: String) {
         val lan = SyncHub.lanSync(app)
         lan.unpair(peer)
+        MeshCoordinator.get(app).removePeerKey(peer)
         LiveAlerts.dropSnapshots(app, lan.peers())
         synchronized(lock) {
             val now = System.currentTimeMillis()

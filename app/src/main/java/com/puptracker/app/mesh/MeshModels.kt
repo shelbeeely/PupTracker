@@ -12,6 +12,7 @@ enum class TransportType(val label: String, val basePriority: Int) {
     QUIC_UDP("QUIC / NAT UDP", 75),
     BLE("Bluetooth LE", 60),
     CIRCUIT_RELAY("Circuit Relay", 45),
+    COMMUNITY_RELAY("Community Relay Pool", 30),
     STORE_AND_FORWARD("Store & Forward", 25)
 }
 
@@ -172,6 +173,13 @@ data class MeshDiagnosticsSnapshot(
     val storeForwardEnabled: Boolean = false,
     val storeForwardQueuedCount: Int = 0,
     val storeForwardForwardedCount: Int = 0,
+    val autoCommunityFallbackEnabled: Boolean = true,
+    val communityRelays: List<String> = emptyList(),
+    val communityReachableCount: Int = 0,
+    val communityLatencyMs: Long = 0L,
+    val communityLastPollMs: Long = 0L,
+    val communityLastError: String = "",
+    val ipv6AddressesCount: Int = 0,
     val transportStatuses: List<TransportStatus> = emptyList(),
     val discoveredPeers: List<DiscoveredPeer> = emptyList(),
     val recentAcks: List<DeliveryAck> = emptyList(),

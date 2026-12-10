@@ -9,7 +9,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.LinkedHashMap
 
 /**
@@ -404,8 +403,7 @@ class OpLogEngine(
         private const val MAX_MEMORY_OPS = 2500
 
         fun encodeOpLine(op: SignedOp): String {
-            val payloadB64 = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(op.payloadCompact.toByteArray(StandardCharsets.UTF_8))
+            val payloadB64 = Base64Compat.encodeUrlNoPad(op.payloadCompact.toByteArray(StandardCharsets.UTF_8))
             return listOf(
                 op.opId,
                 op.txId,
@@ -431,7 +429,7 @@ class OpLogEngine(
             val hlc = HlcTimestamp.decode(parts[8]) ?: return null
             val wallAt = parts[9].toLongOrNull() ?: return null
             val payload = try {
-                String(Base64.getUrlDecoder().decode(parts[11]), StandardCharsets.UTF_8)
+                String(Base64Compat.decode(parts[11]), StandardCharsets.UTF_8)
             } catch (_: Exception) {
                 return null
             }

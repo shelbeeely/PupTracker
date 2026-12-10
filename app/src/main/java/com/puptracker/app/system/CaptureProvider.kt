@@ -24,8 +24,16 @@ class CaptureProvider : ContentProvider() {
         return shotFile(ctx)
     }
 
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.parseMode(mode))
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val ctx = context ?: throw FileNotFoundException("no context")
+        if (mode !in ALLOWED_MODES) throw SecurityException("Unsupported file mode")
+        val target = fileFor(uri)
+        val expectedDir = File(ctx.cacheDir, "capture").canonicalFile
+        if (target.canonicalFile.parentFile != expectedDir) {
+            throw FileNotFoundException("Invalid capture path")
+        }
+        return ParcelFileDescriptor.open(target, ParcelFileDescriptor.parseMode(mode))
+    }
 
     override fun query(
         uri: Uri,
@@ -54,6 +62,8 @@ class CaptureProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
     companion object {
+        private val ALLOWED_MODES = setOf("r", "w", "wt", "rw", "rwt")
+
         fun shotUri(context: Context): Uri =
             Uri.parse("content://${context.packageName}.capture/shot.jpg")
 

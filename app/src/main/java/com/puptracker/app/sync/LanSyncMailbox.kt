@@ -3,6 +3,7 @@ package com.puptracker.app.sync
 import android.content.Context
 import android.text.TextUtils
 import android.util.Log
+import com.puptracker.app.mesh.CommunityRelayClient
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -51,6 +52,8 @@ internal class LanSyncMailbox(
         fun pendingPeersSnapshot(): List<String>
         fun meetNow(peer: String)
         fun emit(type: String, vararg kv: String)
+        fun communityClient(): CommunityRelayClient
+        fun autoCommunityFallbackOn(): Boolean
     }
 
     private class Interest {
@@ -209,6 +212,7 @@ internal class LanSyncMailbox(
 
     fun canCheckMail(): Boolean {
         if (!callbacks.isPaired() || !callbacks.remoteOn()) return false
+        if (callbacks.autoCommunityFallbackOn()) return true
         for (peer in callbacks.peers()) {
             if (callbacks.relaysForPeer(peer).isNotEmpty()) return true
         }
@@ -226,7 +230,13 @@ internal class LanSyncMailbox(
         }
         var reached = 0
         try {
-            if (ls.isEmpty()) return 0
+            if (callbacks.autoCommunityFallbackOn()) {
+                pollCommunityFallback()
+                if (callbacks.communityClient().telemetry.reachableCount > 0) {
+                    reached++
+                }
+            }
+            if (ls.isEmpty()) return reached
             while (System.currentTimeMillis() < end) {
                 if (ls.all { it.isConnected() }) break
                 Thread.sleep(250)
@@ -402,6 +412,171 @@ internal class LanSyncMailbox(
         callbacks.markActive(now)
         callbacks.emit("syncResult", "peer", peer, "ok", "true", "via", "relay", "queued", if ((st and RelayLine.NOW) != 0) "0" else "1")
         return true
+    }
+
+    fun syncByCommunityFallback(peer: String, payloadJson: String, isReply: Boolean = false): Boolean {
+        if (!callbacks.remoteOn() || !callbacks.autoCommunityFallbackOn() || !callbacks.isPeer(peer)) return false
+        val me = myIdFor(peer)
+        if (me.isEmpty()) return false
+        val h = contentHash(payloadJson)
+        val now = System.currentTimeMillis()
+        if (!isReply && h != null && h == heardHash[peer]) {
+            callbacks.emit("syncResult", "peer", peer, "ok", "true", "via", "community", "same", "1")
+            return true
+        }
+        val at = sentHashAt[peer]
+        if (!isReply && h != null && h == sentHash[peer] && at != null && now - at < 90_000L) {
+            callbacks.emit("syncResult", "peer", peer, "ok", "true", "via", "community", "queued", "0")
+            return true
+        }
+        val key = synchronized(ownerLock) { callbacks.loadKey(peer) } ?: return false
+        val tagHex: String
+        val blob: ByteArray
+        val slot = if (isReply) Mailbox.SLOT_REPLY else Mailbox.SLOT_SYNC
+        try {
+            val inbox = Mailbox.inbox(Mailbox.claim(key, peer))
+            val inboxHex = RelayLine.hex(inbox, 0, 32)
+            tagHex = CommunityRelayClient.deriveBlindedTag(key, "mbox", inboxHex)
+            blob = Mailbox.seal(
+                key,
+                inbox,
+                slot,
+                Mailbox.Letter(if (isReply) Mailbox.REPLY else Mailbox.SYNC, nextSeq(peer), now, me, peer, payloadJson),
+                random
+            )
+        } catch (e: GeneralSecurityException) {
+            Log.w(TAG, "community seal failed: ${e.javaClass.simpleName}")
+            return false
+        } finally {
+            SyncCrypto.wipe(key)
+        }
+        if (blob.size > CommunityRelayClient.MAX_CIPHER_BYTES) return false
+        val res = callbacks.communityClient().publishEncryptedPayload(tagHex, blob, CommunityRelayClient.PAYLOAD_PREFIX_MBOX)
+        if (res.ackedRelays <= 0) return false
+        if (h != null) {
+            sentHash[peer] = h
+            sentHashAt[peer] = now
+        }
+        callbacks.setLastRoute(peer, "community")
+        callbacks.markActive(now)
+        if (!isReply) {
+            callbacks.emit("syncResult", "peer", peer, "ok", "true", "via", "community", "queued", "0")
+        }
+        return true
+    }
+
+    fun testByCommunityFallback(peer: String): Boolean {
+        if (!callbacks.remoteOn() || !callbacks.autoCommunityFallbackOn() || !callbacks.isPeer(peer)) return false
+        val me = myIdFor(peer)
+        if (me.isEmpty()) return false
+        val key = synchronized(ownerLock) { callbacks.loadKey(peer) } ?: return false
+        val tagHex: String
+        val blob: ByteArray
+        try {
+            val inbox = Mailbox.inbox(Mailbox.claim(key, peer))
+            val inboxHex = RelayLine.hex(inbox, 0, 32)
+            tagHex = CommunityRelayClient.deriveBlindedTag(key, "mbox", inboxHex)
+            blob = Mailbox.seal(
+                key,
+                inbox,
+                Mailbox.SLOT_NOW,
+                Mailbox.Letter(Mailbox.TEST, nextSeq(peer), System.currentTimeMillis(), me, peer, ""),
+                random
+            )
+        } catch (_: GeneralSecurityException) {
+            return false
+        } finally {
+            SyncCrypto.wipe(key)
+        }
+        val res = callbacks.communityClient().publishEncryptedPayload(tagHex, blob, CommunityRelayClient.PAYLOAD_PREFIX_MBOX)
+        if (res.ackedRelays > 0) {
+            pollCommunityFallback(listOf(peer))
+            return true
+        }
+        return false
+    }
+
+    fun pollCommunityFallback(targetPeers: List<String> = emptyList()): Int {
+        if (!callbacks.remoteOn() || !callbacks.autoCommunityFallbackOn()) return 0
+        val peersToPoll = if (targetPeers.isEmpty()) callbacks.peers() else targetPeers
+        if (peersToPoll.isEmpty()) return 0
+
+        data class PollTarget(val peer: String, val me: String, val myInbox: ByteArray)
+        val tagMap = LinkedHashMap<String, PollTarget>()
+        val allTags = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        for (peer in peersToPoll) {
+            val me = myIdFor(peer)
+            if (me.isEmpty()) continue
+            val key = synchronized(ownerLock) { callbacks.loadKey(peer) } ?: continue
+            try {
+                val myInbox = Mailbox.inbox(Mailbox.claim(key, me))
+                val myInboxHex = RelayLine.hex(myInbox, 0, 32)
+                val dayTags = CommunityRelayClient.recentDayTags(key, "mbox", myInboxHex, now)
+                val target = PollTarget(peer, me, myInbox)
+                dayTags.forEach { t ->
+                    tagMap[t] = target
+                    allTags.add(t)
+                }
+            } catch (_: GeneralSecurityException) {
+            } finally {
+                SyncCrypto.wipe(key)
+            }
+        }
+        if (allTags.isEmpty()) return 0
+
+        val sinceSec = (now / 1000L) - (2L * 86_400L)
+        val fetched = callbacks.communityClient().fetchByBlindedTags(
+            blindedTagsHex = allTags,
+            sinceSec = sinceSec,
+            expectedPrefix = CommunityRelayClient.PAYLOAD_PREFIX_MBOX
+        )
+        var applied = 0
+        for (item in fetched.items) {
+            val target = tagMap[item.blindedTag] ?: continue
+            val key = synchronized(ownerLock) { callbacks.loadKey(target.peer) } ?: continue
+            val letter: Mailbox.Letter? = try {
+                var opened: Mailbox.Letter? = null
+                for (slot in intArrayOf(Mailbox.SLOT_SYNC, Mailbox.SLOT_REPLY, Mailbox.SLOT_NOW)) {
+                    opened = try {
+                        Mailbox.open(key, target.myInbox, slot, item.payloadBytes)
+                    } catch (_: GeneralSecurityException) {
+                        null
+                    }
+                    if (opened != null) break
+                }
+                opened
+            } finally {
+                SyncCrypto.wipe(key)
+            }
+            if (letter == null || letter.from != target.peer || letter.to != target.me) continue
+            callbacks.markActive(System.currentTimeMillis())
+            if (letter.kind == Mailbox.TEST || letter.kind == Mailbox.TEST_BACK || letter.kind == Mailbox.MEET) {
+                continue
+            }
+            val p = LanSyncStore.peerPrefs(ctx, target.peer)
+            if (letter.seq <= p.getLong("mailInSeq", 0L) || (letter.kind != Mailbox.SYNC && letter.kind != Mailbox.REPLY)) {
+                continue
+            }
+            val reply = try {
+                synchronized(mergeLock) { callbacks.onMergeFromPartner(target.peer, letter.payload) }
+            } catch (_: Exception) {
+                continue
+            }
+            p.edit().putLong("mailInSeq", letter.seq).putLong("lastSync", System.currentTimeMillis()).apply()
+            callbacks.setLastRoute(target.peer, "community")
+            applied++
+            val theirs = contentHash(letter.payload)
+            if (theirs != null) heardHash[target.peer] = theirs
+            if (letter.kind == Mailbox.SYNC && reply.indexOf("\"format\"") >= 0) {
+                learnMyId(target.peer, reply)
+                val ours = contentHash(reply)
+                if (ours == null || ours != theirs) {
+                    syncByCommunityFallback(target.peer, reply, isReply = true)
+                }
+            }
+        }
+        return applied
     }
 
     private val lineHandler = object : RelayLine.Handler {

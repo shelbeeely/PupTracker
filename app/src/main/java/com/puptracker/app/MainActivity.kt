@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -29,14 +28,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -46,13 +41,12 @@ import androidx.navigation.compose.rememberNavController
 import com.puptracker.app.core.PupCore
 import com.puptracker.app.data.PupRepository
 import com.puptracker.app.system.CaptureProvider
-import com.puptracker.app.ui.PupDialog
 import com.puptracker.app.ui.PupUiState
 import com.puptracker.app.ui.PupViewModel
 import com.puptracker.app.ui.UiOneShot
 import com.puptracker.app.ui.components.RelationshipSwitcher
 import com.puptracker.app.ui.components.StatusPill
-import com.puptracker.app.ui.dialogs.*
+import com.puptracker.app.ui.dialogs.PupDialogHost
 import com.puptracker.app.ui.screens.*
 import com.puptracker.app.ui.theme.LocalPupPalette
 import com.puptracker.app.ui.theme.PupTrackerTheme
@@ -210,6 +204,9 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
             Toast.makeText(context, if (saved) "Verified APK saved!" else "Couldn't write APK file.", Toast.LENGTH_SHORT).show()
         }
     }
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.onUnknownSourcesSettingsReturned()
+    }
 
     LaunchedEffect(vm) {
         vm.effects.collect { eff ->
@@ -259,6 +256,21 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
                 is UiOneShot.OpenExternalUrl -> {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(eff.url))) }
                 }
+                UiOneShot.RequestUnknownSourcesPermission -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        runCatching { unknownSourcesLauncher.launch(i) }.onFailure {
+                            snackbarHost.showSnackbar("Open Android Settings to allow installing updates from this app.")
+                        }
+                    }
+                }
+                is UiOneShot.PromptInstallApk -> {
+                    runCatching { context.startActivity(eff.intent) }.onFailure {
+                        snackbarHost.showSnackbar("Could not open Android package installer.")
+                    }
+                }
             }
         }
     }
@@ -274,24 +286,32 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
 
     val partnerName = ui.state.partner?.let { PupCore.memberNameOf(ui.state, it.deviceId) } ?: "Partner"
     val allStates = remember(ui.book) { com.puptracker.app.core.SyncMerge.bookStates(ui.book) }
+    val currentTitle = remember(currentRoute) {
+        ALL_TABS.find { it.route == currentRoute }?.label ?: "Pup Tracker"
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(p.bgTop, p.bgBottom)))
+            .background(p.bgBottom)
     ) {
         val isWide = maxWidth >= 600.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (isWide) {
                 NavigationRail(
-                    containerColor = p.panel.copy(alpha = 0.92f),
+                    containerColor = p.panel,
                     contentColor = p.ink,
                     modifier = Modifier.statusBarsPadding().navigationBarsPadding()
                 ) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("🐾", fontSize = 26.sp)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Pets,
+                        contentDescription = "Pup Tracker",
+                        tint = p.accent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
                     ALL_TABS.forEach { tab ->
                         NavigationRailItem(
                             selected = currentRoute == tab.route,
@@ -302,15 +322,17 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
                         )
                     }
                 }
+                VerticalDivider(color = p.line)
             }
 
             Scaffold(
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                containerColor = p.bgBottom,
                 snackbarHost = { SnackbarHost(snackbarHost) },
                 topBar = {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(p.bgBottom)
                             .statusBarsPadding()
                     ) {
                         Row(
@@ -324,20 +346,17 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("🐾", fontSize = 22.sp)
-                                Column {
-                                    Text(
-                                        "PUP TRACKER",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = p.ink
-                                    )
-                                    Text(
-                                        "Shared routines • positive reinforcement",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = p.muted
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Pets,
+                                    contentDescription = null,
+                                    tint = p.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = currentTitle,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = p.ink
+                                )
                             }
                             StatusPill(
                                 sync = ui.sync,
@@ -353,53 +372,58 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
                             activeRelId = ui.activeRelId,
                             onSelect = { vm.selectRelationship(it) }
                         )
+                        HorizontalDivider(color = p.line)
                     }
                 },
                 bottomBar = {
                     if (!isWide) {
-                        NavigationBar(
-                            containerColor = p.panel.copy(alpha = 0.96f),
-                            contentColor = p.ink
-                        ) {
-                            val primary = ALL_TABS.take(4)
-                            primary.forEach { tab ->
+                        Column {
+                            HorizontalDivider(color = p.line)
+                            NavigationBar(
+                                containerColor = p.panel,
+                                contentColor = p.ink,
+                                tonalElevation = 0.dp
+                            ) {
+                                val primary = ALL_TABS.take(4)
+                                primary.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentRoute == tab.route,
+                                        onClick = { navigateTo(tab.route) },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label, maxLines = 1) },
+                                        modifier = Modifier.testTag("nav_${tab.route}")
+                                    )
+                                }
+                                val inMore = currentRoute in setOf(PupRoutes.PROGRESS, PupRoutes.PROFILE, PupRoutes.SETTINGS)
                                 NavigationBarItem(
-                                    selected = currentRoute == tab.route,
-                                    onClick = { navigateTo(tab.route) },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label, maxLines = 1) },
-                                    modifier = Modifier.testTag("nav_${tab.route}")
-                                )
-                            }
-                            val inMore = currentRoute in setOf(PupRoutes.PROGRESS, PupRoutes.PROFILE, PupRoutes.SETTINGS)
-                            NavigationBarItem(
-                                selected = inMore,
-                                onClick = { showMoreMenu = true },
-                                icon = {
-                                    Box {
-                                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More screens")
-                                        DropdownMenu(
-                                            expanded = showMoreMenu,
-                                            onDismissRequest = { showMoreMenu = false },
-                                            containerColor = p.panelElevated
-                                        ) {
-                                            ALL_TABS.drop(4).forEach { tab ->
-                                                DropdownMenuItem(
-                                                    text = { Text(tab.label, color = p.ink) },
-                                                    leadingIcon = { Icon(tab.icon, contentDescription = null, tint = p.accent) },
-                                                    onClick = {
-                                                        showMoreMenu = false
-                                                        navigateTo(tab.route)
-                                                    },
-                                                    modifier = Modifier.testTag("more_${tab.route}")
-                                                )
+                                    selected = inMore,
+                                    onClick = { showMoreMenu = true },
+                                    icon = {
+                                        Box {
+                                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More screens")
+                                            DropdownMenu(
+                                                expanded = showMoreMenu,
+                                                onDismissRequest = { showMoreMenu = false },
+                                                containerColor = p.panelElevated
+                                            ) {
+                                                ALL_TABS.drop(4).forEach { tab ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(tab.label, color = p.ink) },
+                                                        leadingIcon = { Icon(tab.icon, contentDescription = null, tint = p.accent) },
+                                                        onClick = {
+                                                            showMoreMenu = false
+                                                            navigateTo(tab.route)
+                                                        },
+                                                        modifier = Modifier.testTag("more_${tab.route}")
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
-                                },
-                                label = { Text("More", maxLines = 1) },
-                                modifier = Modifier.testTag("nav_more")
-                            )
+                                    },
+                                    label = { Text("More", maxLines = 1) },
+                                    modifier = Modifier.testTag("nav_more")
+                                )
+                            }
                         }
                     }
                 },
@@ -457,7 +481,6 @@ private fun PupTrackerRoot(ui: PupUiState, vm: PupViewModel) {
         }
     }
 
-    // Active modals & dialogs
     PupDialogHost(
         ui = ui,
         vm = vm,

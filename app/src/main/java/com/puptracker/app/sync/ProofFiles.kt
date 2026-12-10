@@ -15,7 +15,11 @@ class ProofFiles(private val dir: File) {
 
     fun file(id: String): File {
         if (!validId(id)) throw IllegalArgumentException("bad id")
-        return File(dir, id)
+        val resolved = File(dir, id)
+        if (resolved.canonicalFile.parentFile != dir.canonicalFile) {
+            throw IllegalArgumentException("path escape blocked")
+        }
+        return resolved
     }
 
     fun has(id: String?): Boolean = validId(id) && file(id!!).isFile
@@ -48,9 +52,11 @@ class ProofFiles(private val dir: File) {
         if (!looksRight(id, b)) throw IOException("not a proof file")
         synchronized(LOCK) {
             if (!dir.isDirectory && !dir.mkdirs()) throw IOException("no storage")
+            val dest = file(id)
             val tmp = File(dir, "$id.part")
+            if (tmp.canonicalFile.parentFile != dir.canonicalFile) throw IOException("bad path")
             FileOutputStream(tmp).use { out -> out.write(b) }
-            if (!tmp.renameTo(file(id))) {
+            if (!tmp.renameTo(dest)) {
                 tmp.delete()
                 throw IOException("couldn't save")
             }
@@ -59,13 +65,20 @@ class ProofFiles(private val dir: File) {
 
     /** A fresh path for a recording in progress; call [adopt] when it is finished. */
     fun scratch(id: String): File {
+        if (!validId(id)) throw IllegalArgumentException("bad id")
         dir.mkdirs()
-        return File(dir, "$id.part")
+        val tmp = File(dir, "$id.part")
+        if (tmp.canonicalFile.parentFile != dir.canonicalFile) {
+            throw IllegalArgumentException("path escape blocked")
+        }
+        return tmp
     }
 
     /** Make a finished scratch file real, if it is a sound file of a sane size. */
     fun adopt(id: String): Boolean {
+        if (!validId(id)) return false
         val tmp = File(dir, "$id.part")
+        if (tmp.canonicalFile.parentFile != dir.canonicalFile) return false
         val head = ByteArray(12)
         try {
             FileInputStream(tmp).use { input ->
@@ -112,11 +125,12 @@ class ProofFiles(private val dir: File) {
     fun prune(keep: Set<String>, minAgeMs: Long, now: Long): Int {
         var n = 0
         val names = dir.list() ?: return 0
+        val canonDir = dir.canonicalFile
         for (name in names) {
             val id = if (name.endsWith(".part")) name.substring(0, name.length - 5) else name
-            if (keep.contains(id)) continue
+            if (!validId(id) || keep.contains(id)) continue
             val f = File(dir, name)
-            if (now - f.lastModified() >= minAgeMs && f.delete()) n++
+            if (f.canonicalFile.parentFile == canonDir && now - f.lastModified() >= minAgeMs && f.delete()) n++
         }
         return n
     }
